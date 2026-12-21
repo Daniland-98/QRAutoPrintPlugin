@@ -66,8 +66,8 @@ async function processWbPreview(click, preview) {
   const { tabId, url } = preview;
   let queued = false;
   try {
-    const { enabled, mode, printer, chromeProfile } = await getPrintSettings();
-    if (!enabled || mode !== 'windows' || wbLivePreviews.get(tabId) !== preview) return;
+    const { enabled, printer, chromeProfile } = await getPrintSettings();
+    if (!enabled || wbLivePreviews.get(tabId) !== preview) return;
     const [result] = await chrome.scripting.executeScript({
       target: { tabId: click.tabId, documentIds: [click.documentId] },
       func: readPdfBlob,
@@ -75,7 +75,7 @@ async function processWbPreview(click, preview) {
     });
     if (wbLivePreviews.get(tabId) !== preview) return;
     if (!result?.result) throw new Error('WB preview did not contain a supported PDF.');
-    enqueuePrint({ ...click, mode, printer, chromeProfile }, {
+    enqueuePrint({ ...click, printer, chromeProfile }, {
       pdf: result.result, preview, apiFallback: click.apiFallback
     });
     queued = true;
@@ -106,7 +106,8 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   }
 
   if (sender.frameId !== 0 || !sender.tab || !sender.documentId || !isWbUrl(sender.url)) return;
-  if (!Number.isSafeInteger(message.time) || Math.abs(Date.now() - message.time) > 5000) return;
+  const maxAge = message.type === 'wb-label-click' ? WB_PREVIEW_WINDOW_MS : 5000;
+  if (!Number.isSafeInteger(message.time) || Math.abs(Date.now() - message.time) > maxAge) return;
   if (message.type === 'wb-api-click') {
     if (typeof message.orderId !== 'string' || !WB_ORDER_ID.test(message.orderId) ||
         typeof message.clickId !== 'string' || message.clickId.length !== 36) return;
@@ -119,10 +120,9 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     wbApiClicks.add(key);
     setTimeout(() => wbApiClicks.delete(key), 10_000);
     getPrintSettings({ wbSource: 'preview', wbTokenAvailable: false, wbStickerSize: '', wbPrintOnRowMenu: false }).then((settings) => {
-      if (!settings.enabled || settings.mode !== 'windows'
-          || settings.wbSource !== 'api' || !settings.wbTokenAvailable
+      if (!settings.enabled || settings.wbSource !== 'api' || !settings.wbTokenAvailable
           || (message.fromRowMenu === true && settings.wbPrintOnRowMenu !== true)) return { ok: false };
-      enqueuePrint({ ...click, mode: settings.mode, printer: settings.printer, chromeProfile: settings.chromeProfile }, {
+      enqueuePrint({ ...click, printer: settings.printer, chromeProfile: settings.chromeProfile }, {
         orderId: message.orderId,
         stickerSize: ['40x30', '58x40'].includes(settings.wbStickerSize) ? settings.wbStickerSize : '',
         fromRowMenu: message.fromRowMenu === true
@@ -145,8 +145,8 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   setTimeout(async () => {
     if (wbClicks.get(key) !== click) return;
     wbClicks.delete(key);
-    const { enabled, mode } = await getPrintSettings().catch(() => ({}));
-    if (enabled && mode === 'windows') {
+    const { enabled } = await getPrintSettings().catch(() => ({}));
+    if (enabled) {
       await sendStatus(click, 'Не удалось связать предпросмотр WB с нажатием. Проверьте открытый PDF.', true);
     }
   }, WB_PREVIEW_WINDOW_MS);
@@ -186,7 +186,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'local' && (changes.enabled?.newValue === false || 'mode' in changes)) {
+  if (area === 'local' && changes.enabled?.newValue === false) {
     wbClicks.clear();
     wbPreviews.clear();
     wbLivePreviews.clear();

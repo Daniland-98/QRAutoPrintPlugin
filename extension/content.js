@@ -5,19 +5,18 @@
 
   const pendingLabels = new Map();
   const downloadOnRetry = new Set();
-  let mode;
+  let enabled = false;
   let settingsVersion = 0;
 
-  async function readMode() {
+  async function readEnabled() {
     const version = ++settingsVersion;
-    const settings = await chrome.storage.local.get({ enabled: true, mode: 'windows' }).catch(() => ({}));
+    const settings = await chrome.storage.local.get({ enabled: true }).catch(() => ({}));
     if (version !== settingsVersion) return;
-    const nextMode = settings.enabled ? settings.mode : undefined;
-    if (mode !== nextMode) {
+    enabled = settings.enabled === true;
+    if (!enabled) {
       pendingLabels.clear();
       downloadOnRetry.clear();
     }
-    mode = nextMode;
   }
 
   function getPostingNumber(row) {
@@ -29,7 +28,7 @@
   }
 
   async function onLabelClick(event) {
-    if (!chrome.runtime?.id || !mode || !event.isTrusted || !(event.target instanceof Element)) return;
+    if (!chrome.runtime?.id || !enabled || !event.isTrusted || !(event.target instanceof Element)) return;
     const button = event.target.closest('button');
     if (!button || button.disabled || button.getAttribute('aria-disabled') === 'true') return;
     if (!button.closest('td[data-widget^="fbs-table-column-actions-"]')) return;
@@ -50,7 +49,7 @@
     try {
       const recorded = chrome.runtime.sendMessage({ type: 'label-click', time, postingNumber, clickId });
       if (postingNumber) {
-        const download = mode === 'chrome' || downloadOnRetry.delete(postingNumber);
+        const download = downloadOnRetry.delete(postingNumber);
         const click = { clickId, recorded, time, download };
         pendingLabels.set(postingNumber, click);
         setTimeout(() => {
@@ -90,7 +89,7 @@
   }
 
   function onPdfOffered(event) {
-    if (!mode || !chrome.runtime?.id || !event.cancelable || event.target !== window ||
+    if (!enabled || !chrome.runtime?.id || !event.cancelable || event.target !== window ||
         typeof event.detail !== 'string' || event.detail.length > 512) return;
     let data;
     try { data = JSON.parse(event.detail); } catch { return; }
@@ -115,10 +114,10 @@
     void submitPdf(click, postingNumber, data.filename, data.url);
   }
 
-  void readMode();
+  void readEnabled();
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === 'local' && ('enabled' in changes || 'mode' in changes)) {
-      void readMode();
+    if (area === 'local' && 'enabled' in changes) {
+      void readEnabled();
     }
   });
   window.addEventListener('qr-autoprint:ozon-pdf', onPdfOffered);

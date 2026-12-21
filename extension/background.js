@@ -30,7 +30,6 @@ function getDownloadedPosting(item) {
 
 async function sendStatus(click, text, failed = false) {
   const message = { type: 'print-status', text, failed };
-  await chrome.storage.session.set({ lastJob: { text, failed, time: Date.now() } }).catch(console.error);
   await chrome.tabs.sendMessage(click.tabId, message, { documentId: click.documentId }).catch(() => {});
 }
 
@@ -43,22 +42,8 @@ async function callHost(message) {
       ok: false,
       error: missing
         ? `Служба печати Windows не установлена. ${SETUP_MESSAGE}`
-        : 'Не удалось подключиться к службе печати Windows. Переустановите её или выберите режим Chrome.'
+        : 'Не удалось подключиться к службе печати Windows. Переустановите компонент печати.'
     };
-  }
-}
-
-async function openPdfInChrome(click, filename) {
-  const path = /^([a-z]:)\\(.+\.pdf)$/iu.exec(filename);
-  if (!path) {
-    return sendStatus(click, 'Откройте скачанную этикетку в разделе «Загрузки» Chrome.', true);
-  }
-  try {
-    const fileUrl = `file:///${path[1]}/${path[2].split('\\').map(encodeURIComponent).join('/')}`;
-    await chrome.tabs.create({ url: fileUrl, windowId: click.windowId });
-    await sendStatus(click, 'PDF открыт в Chrome. Для печати нажмите Ctrl+P.');
-  } catch {
-    await sendStatus(click, 'Chrome не открыл PDF. Проверьте доступ к файлам в настройках расширения или откройте его из загрузок.', true);
   }
 }
 
@@ -93,14 +78,10 @@ function enqueuePrint(click, item) {
   const { preview } = item;
   printQueue = printQueue.then(async () => {
     const settings = await getPrintSettings({ wbSource: 'preview', wbTokenAvailable: false, wbPrintOnRowMenu: false });
-    const { enabled, mode, saveOzonLabel, saveWbLabel } = settings;
-    if (!enabled || mode !== click.mode || generation !== printGeneration) return;
+    const { enabled, saveOzonLabel, saveWbLabel } = settings;
+    if (!enabled || generation !== printGeneration) return;
     if (item.orderId && (settings.wbSource !== 'api' || !settings.wbTokenAvailable ||
         (item.fromRowMenu && !settings.wbPrintOnRowMenu))) return;
-    if (click.mode === 'chrome') {
-      await openPdfInChrome(click, item.filename);
-      return;
-    }
     if (preview && wbLivePreviews.get(preview.tabId) !== preview) return;
     await sendStatus(click, 'Отправляем этикетку на печать…');
     const destination = { printer: click.printer, chromeProfile: click.chromeProfile };
@@ -148,7 +129,7 @@ function handleDownloadEvents(action) {
 
 function getPrintSettings(defaults = {}) {
   return chrome.storage.local.get({
-    enabled: true, mode: 'windows', printer: '', chromeProfile: '', saveOzonLabel: false, saveWbLabel: false, ...defaults
+    enabled: true, printer: '', chromeProfile: '', saveOzonLabel: false, saveWbLabel: false, ...defaults
   });
 }
 
@@ -234,11 +215,11 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     const postingNumber = SINGLE_LABEL_FILENAME.exec(message.filename)?.[1];
     if (!postingNumber) return;
     handleDownloadEvents(async () => {
-      const { enabled, mode } = await getPrintSettings();
-      if (!enabled || (!fromDownload && mode !== 'windows')) return { ok: false };
+      const { enabled } = await getPrintSettings();
+      if (!enabled) return { ok: false };
       const { clicks = [] } = await chrome.storage.session.get('clicks');
       const index = clicks.findIndex((click) => click.clickId === message.clickId &&
-        click.postingNumber === postingNumber && click.mode === mode && !click.downloadUrl &&
+        click.postingNumber === postingNumber && !click.downloadUrl &&
         click.tabId === sender.tab.id && click.documentId === sender.documentId &&
         Date.now() - click.time <= DOWNLOAD_WINDOW_MS);
       if (index < 0) return { ok: false };
@@ -264,11 +245,10 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     clickId: message.clickId,
     postingNumber: message.postingNumber,
     tabId: sender.tab.id,
-    documentId: sender.documentId,
-    windowId: sender.tab.windowId
+    documentId: sender.documentId
   };
   handleDownloadEvents(async () => {
-    const { enabled, mode, printer, chromeProfile } = await getPrintSettings();
+    const { enabled, printer, chromeProfile } = await getPrintSettings();
     if (!enabled) return;
     if (typeof click.postingNumber !== 'string' || !POSTING_NUMBER.test(click.postingNumber)) {
       await sendStatus(click, 'Не удалось однозначно определить номер отправления в строке. PDF можно открыть в загрузках Chrome.', true);
@@ -278,7 +258,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     if (clicks.some((saved) => saved.clickId === click.clickId && saved.documentId === click.documentId)) {
       return { ok: true };
     }
-    await chrome.storage.session.set({ clicks: [...clicks, { ...click, mode, printer, chromeProfile }] });
+    await chrome.storage.session.set({ clicks: [...clicks, { ...click, printer, chromeProfile }] });
     await reconcileDownloads();
     return { ok: true };
   }).then(respond, () => {
@@ -295,7 +275,7 @@ chrome.downloads.onChanged.addListener((change) => {
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'local' && (changes.enabled?.newValue === false || 'mode' in changes)) {
+  if (area === 'local' && changes.enabled?.newValue === false) {
     printGeneration++;
     void handleDownloadEvents(async () => {
       await chrome.storage.session.remove('clicks');

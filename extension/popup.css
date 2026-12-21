@@ -1,5 +1,6 @@
 :root {
   color-scheme: light;
+  overflow-y: auto;
   --page-bg: #f7f9fc;
   --text: #17243b;
   --muted: #475569;
@@ -10,10 +11,7 @@
   --switch-off: #64748b;
   --switch-on: #2154a4;
   --info-bg: #e8f0fc;
-  --error-bg: #f9eaea;
   --error-text: #842626;
-  --success-bg: #e8f4eb;
-  --success-text: #174e34;
 }
 
 :root[data-theme="dark"] {
@@ -28,17 +26,14 @@
   --switch-off: #566984;
   --switch-on: #3168bb;
   --info-bg: #243856;
-  --error-bg: #482830;
   --error-text: #ffc0c4;
-  --success-bg: #203d34;
-  --success-text: #a9e3ca;
 }
 
 body {
   box-sizing: border-box;
   width: 338px;
   max-width: 100%;
-  padding: 16px;
+  padding: 14px 16px;
   margin: 0;
   color: var(--text);
   background: var(--page-bg);
@@ -50,7 +45,7 @@ body {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
 }
 
 h1 {
@@ -166,7 +161,7 @@ input {
 .field {
   display: grid;
   gap: 5px;
-  margin-top: 12px;
+  margin-top: 8px;
 }
 
 .field[hidden] {
@@ -176,7 +171,7 @@ input {
 select {
   box-sizing: border-box;
   width: 100%;
-  padding: 7px 8px;
+  padding: 5px 8px;
   color: inherit;
   background: var(--surface);
   border: 1px solid var(--border);
@@ -184,30 +179,29 @@ select {
   font: inherit;
 }
 
-#status, #last-job {
-  padding: 9px 10px;
-  border-radius: 6px;
-  background: var(--info-bg);
-}
-
 #status {
-  block-size: 2lh;
+  max-block-size: 2lh;
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 13px;
   overflow: auto;
   overflow-wrap: anywhere;
 }
 
-#status[data-error], #last-job[data-error] {
-  color: var(--error-text);
-  background: var(--error-bg);
+#status:empty {
+  margin: 0;
 }
 
-#last-job:not([data-error]) {
-  background: var(--success-bg);
-  color: var(--success-text);
+#status[data-error] {
+  color: var(--error-text);
+}
+
+#refresh {
+  margin-top: 8px;
 }
 
 #ozon-settings, #wb-settings {
-  margin-top: 12px;
+  margin-top: 8px;
 }
 
 #ozon-settings summary, #wb-settings summary {
@@ -215,8 +209,12 @@ select {
   color: var(--link);
 }
 
+label:has(#wb-print-on-row-menu:enabled) + #wb-row-menu-hint {
+  display: none;
+}
+
 #wb-status {
-  margin: 8px 0;
+  margin: 6px 0;
   font-size: 13px;
 }
 

@@ -179,7 +179,7 @@ internal static class PrintHost
             }
             else if (!selected.available)
             {
-                selectionError = "Для принтеров, сохраняющих в файл, используйте режим Chrome.";
+                selectionError = "Для автопечати выберите принтер Windows, который печатает на бумаге.";
             }
             else
             {

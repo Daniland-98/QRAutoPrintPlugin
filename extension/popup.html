@@ -19,22 +19,12 @@
     <span class="print-switch-on" aria-hidden="true">Вкл.</span>
   </label>
   <div class="field">
-    <label for="mode">Режим</label>
-    <select id="mode" disabled>
-      <option value="windows">Автопечать без диалога</option>
-      <option value="chrome">Открывать PDF в Chrome</option>
-    </select>
-  </div>
-  <div id="printer-field" class="field">
     <label for="printer">Настройки печати</label>
     <select id="printer" disabled>
       <option value="">Загружаем принтеры…</option>
     </select>
   </div>
-  <p id="status" role="status" tabindex="0">Проверяем подключение…</p>
-  <p id="last-job" role="status" hidden></p>
-  <button id="refresh" type="button">Обновить список</button>
-  <button id="file-settings" type="button" hidden>Открыть настройки расширения</button>
+  <button id="refresh" type="button" disabled>Обновить список</button>
   <details id="ozon-settings">
     <summary>Настройки Ozon</summary>
     <div class="field">
@@ -53,10 +43,6 @@
         <option value="api">Через WB API — без окна</option>
       </select>
     </div>
-    <div class="field">
-      <label><input id="wb-print-on-row-menu" type="checkbox" aria-describedby="wb-row-menu-hint" disabled> Печатать по нажатию на троеточие</label>
-      <small id="wb-row-menu-hint">Для автопечати через WB API.</small>
-    </div>
     <div id="wb-size-field" class="field" hidden>
       <label for="wb-size">Размер стикера через API</label>
       <select id="wb-size">
@@ -65,10 +51,15 @@
         <option value="58x40">58 × 40 мм</option>
       </select>
     </div>
+    <div class="field">
+      <label><input id="wb-print-on-row-menu" type="checkbox" aria-describedby="wb-row-menu-hint" disabled> Печатать по нажатию на троеточие</label>
+      <small id="wb-row-menu-hint">Для автопечати через WB API.</small>
+    </div>
     <p id="wb-status" role="status"></p>
     <button id="wb-token" type="button" disabled>Настроить токен WB</button>
     <a class="wb-help" href="https://seller.wildberries.ru/instructions/ru/ru/material/how-to-create-update-or-delete-a-wb-api-token"
        target="_blank" rel="noopener noreferrer">Где взять токен</a>
   </details>
+  <p id="status" role="status" tabindex="-1"></p>
 </body>
 </html>

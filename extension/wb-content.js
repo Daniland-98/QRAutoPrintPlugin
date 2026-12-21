@@ -10,20 +10,21 @@
   const wbTrigger = '[data-testid="On-assembly-tasks-row-button"]';
   const wbDropdown = '[class^="Custom-dropdown-slot__"], [class*=" Custom-dropdown-slot__"]';
   const orderRow = `${wbRow}, tr, [role="row"], ${orderAttr}`;
+  const previewWindowMs = 15_000;
   let directMode = false;
   let autoPrint = false;
   let printOnRowMenu = false;
   let openedMenu;
   let previewClick;
-  let modeRequest = 0;
+  let settingsVersion = 0;
 
-  async function readMode() {
-    const request = ++modeRequest;
+  async function readSettings() {
+    const request = ++settingsVersion;
     const settings = await chrome.storage.local.get({
-      enabled: true, mode: 'windows', wbSource: 'preview', wbTokenAvailable: false, wbPrintOnRowMenu: false
+      enabled: true, wbSource: 'preview', wbTokenAvailable: false, wbPrintOnRowMenu: false
     }).catch(() => ({}));
-    if (request !== modeRequest) return;
-    autoPrint = settings.enabled && settings.mode === 'windows';
+    if (request !== settingsVersion) return;
+    autoPrint = settings.enabled === true;
     directMode = autoPrint && settings.wbSource === 'api' && settings.wbTokenAvailable;
     printOnRowMenu = settings.wbPrintOnRowMenu === true;
   }
@@ -32,7 +33,7 @@
     const item = target.closest('[aria-labelledby]');
     if (!item || item.getAttribute('aria-disabled') === 'true') return null;
     const label = document.getElementById(item.getAttribute('aria-labelledby'));
-    return item.contains(label) && label.textContent.trim() === 'Печать стикеров' ? item : null;
+    return item.contains(label) && /^Печать стикер(?:а|ов)$/.test(label.textContent.trim()) ? item : null;
   }
 
   function getOrderId(row) {
@@ -94,6 +95,14 @@
     return null;
   }
 
+  function submitPreview(click, key) {
+    if (previewClick !== click || click.submitted) return;
+    click.submitted = true;
+    void chrome.runtime.sendMessage({
+      type: 'wb-label-click', time: click.time, apiFallback: click.apiFallback, previewKey: key
+    }).catch(() => {});
+  }
+
   async function onClick(event) {
     if (!event.isTrusted || !(event.target instanceof Element)) return;
     if (!chrome.runtime?.id) {
@@ -110,8 +119,9 @@
     }
     const rowMenu = !print && directMode && printOnRowMenu ? event.target.closest(wbTrigger) : null;
     const fromRowMenu = !!rowMenu && !rowMenu.matches(':disabled, [aria-disabled="true"]');
+    const menuOrder = print && autoPrint ? getMenuOrder(item) : null;
     const orderId = fromRowMenu ? getOrderId(rowMenu.closest(wbRow))
-      : print && directMode ? getMenuOrder(item) : null;
+      : directMode ? menuOrder : null;
     if (orderId) {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -137,22 +147,24 @@
 
     if (event.detail > 1) return;
     openedMenu = null;
-    if (!print && directMode) {
+    if (!print && autoPrint) {
       const trigger = event.target.closest(`${wbTrigger}, [aria-controls], [aria-haspopup]`);
       const row = trigger?.closest(orderRow);
       const id = getOrderId(row);
       if (id) openedMenu = { trigger, row, id, previousMenus: trigger.matches(wbTrigger) ? getWbStickerMenus() : [] };
     }
     if (!print || !autoPrint) return;
-    const click = { time, timeStamp: event.timeStamp, apiFallback: directMode, previews: [] };
+    const click = { time, timeStamp: event.timeStamp, clickId: crypto.randomUUID(), apiFallback: directMode, previews: [] };
     previewClick = click;
+    window.dispatchEvent(new CustomEvent('qr-autoprint:wb-order-click', {
+      detail: JSON.stringify({ clickId: click.clickId, orderId: menuOrder })
+    }));
+    setTimeout(() => {
+      if (click.previews.length === 1) submitPreview(click, click.previews[0]);
+    }, 0);
     setTimeout(() => {
       if (previewClick === click) previewClick = undefined;
-      if (click.previews.length !== 1) return;
-      void chrome.runtime.sendMessage({
-        type: 'wb-label-click', time, apiFallback: click.apiFallback, previewKey: click.previews[0]
-      }).catch(() => {});
-    }, 0);
+    }, previewWindowMs);
   }
 
   window.addEventListener('qr-autoprint:wb-preview', (event) => {
@@ -160,15 +172,19 @@
         typeof event.detail !== 'string' || event.detail.length > 512) return;
     let data;
     try { data = JSON.parse(event.detail); } catch { return; }
-    if (data?.timeStamp !== previewClick.timeStamp || typeof data.key !== 'string') return;
-    event.preventDefault();
-    previewClick.previews.push(data.key);
+    if (typeof data?.key !== 'string') return;
+    if (data.timeStamp === previewClick.timeStamp) {
+      event.preventDefault();
+      previewClick.previews.push(data.key);
+    } else if (data.clickId === previewClick.clickId && previewClick.previews.length === 0) {
+      submitPreview(previewClick, data.key);
+    }
   });
 
-  void readMode();
+  void readSettings();
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === 'local' && ['enabled', 'mode', 'wbSource', 'wbTokenAvailable', 'wbPrintOnRowMenu'].some((key) => key in changes)) {
-      void readMode();
+    if (area === 'local' && ['enabled', 'wbSource', 'wbTokenAvailable', 'wbPrintOnRowMenu'].some((key) => key in changes)) {
+      void readSettings();
     }
   });
   document.addEventListener('click', onClick, { capture: true });
