@@ -1,3 +1,5 @@
+importScripts('pdf-blob.js', 'wb-background.js');
+
 const SELLER_ORIGIN = 'https://seller.ozon.ru';
 const HOST_NAME = 'ru.ozon_label_autoprint.host';
 const SETUP_MESSAGE = 'Запустите один раз OzonLabelAutoPrint-Setup.exe из комплекта расширения.';
@@ -55,23 +57,83 @@ async function openPdfInChrome(click, filename) {
   }
 }
 
+async function saveLabelCopy(click, item, response) {
+  let filename, mimeType, content;
+  if (item.orderId) {
+    filename = `wb-sticker-${item.orderId}.png`;
+    mimeType = 'image/png';
+    content = response.stickerPng;
+    if (typeof content !== 'string' || !content.startsWith('iVBORw0KGgo')) return ' Не удалось получить PNG для сохранения.';
+  } else {
+    const time = new Date(click.time).toISOString().replace(/[:.]/g, '-');
+    filename = item.ozonPdf ? `posting-label-${click.postingNumber}.pdf` : `wb-sticker-${time}.pdf`;
+    mimeType = 'application/pdf';
+    content = item.ozonPdf || item.pdf;
+  }
+  try {
+    await chrome.downloads.download({
+      url: `data:${mimeType};base64,${content}`,
+      filename,
+      conflictAction: 'uniquify',
+      saveAs: false
+    });
+    return ' Копия добавлена в загрузки.';
+  } catch {
+    return ' Не удалось начать сохранение копии.';
+  }
+}
+
 function enqueuePrint(click, item) {
   printQueue = printQueue.then(async () => {
-    const { enabled } = await getPrintSettings();
+    const { enabled, saveOzonLabel, saveWbLabel } = await getPrintSettings();
     if (!enabled) return;
     if (click.mode === 'chrome') {
       await openPdfInChrome(click, item.filename);
       return;
     }
+    if (item.previewTabId !== undefined) {
+      if (wbLivePreviews.get(item.previewTabId) !== item.previewUrl) return;
+    }
     await sendStatus(click, 'PDF получен. Отправляем этикетку на печать…');
-    const response = await callHost({ command: 'print-configured', printer: click.printer, filename: item.filename });
+    const destination = { printer: click.printer, chromeProfile: click.chromeProfile };
+    const request = { ...destination };
+    const saveCopy = item.ozonPdf ? saveOzonLabel : Boolean(item.orderId || item.pdf) && saveWbLabel;
+    if (item.orderId) {
+      request.command = 'print-wb-order';
+      request.orderId = item.orderId;
+      request.stickerSize = item.stickerSize || '40x30';
+      request.automaticStickerSize = !item.stickerSize;
+      request.saveWbLabel = saveCopy;
+    } else if (item.ozonPdf || item.pdf) {
+      request.command = item.ozonPdf ? 'print-ozon-pdf' : 'print-wb-pdf';
+      request.pdf = item.ozonPdf || item.pdf;
+    } else {
+      request.command = 'print-configured';
+      request.filename = item.filename;
+    }
+    if (click.chromeProfile) request.command += '-chrome-profile';
+    const response = await callHost(request);
     const error = response?.error === 'Неизвестная команда службы печати.'
       ? `Нужно обновить службу печати. ${SETUP_MESSAGE}`
       : response?.error;
+    const printed = item.orderId
+      ? `Стикер WB отправлен через API на ${response?.printer}.`
+      : item.pdf
+        ? `Стикер WB отправлен из предпросмотра на ${response?.printer}.`
+        : `Этикетка отправлена на ${response?.printer}.`;
+    const detail = item.apiFallback ? ' ID сборочного задания в строке не подтверждён.' : '';
+    const saved = response?.ok && saveCopy ? await saveLabelCopy(click, item, response) : '';
     await sendStatus(click,
-      response?.ok ? `Этикетка отправлена на ${response.printer}.` : error || 'Печать этикетки не удалась.',
+      response?.ok ? printed + detail + saved : error || 'Печать этикетки не удалась.',
       !response?.ok);
-  }).catch(console.error);
+    if (response?.ok && item.previewTabId !== undefined) {
+      if (wbLivePreviews.get(item.previewTabId) === item.previewUrl) {
+        await chrome.tabs.remove(item.previewTabId).catch(() => {});
+      }
+    }
+  }).catch(console.error).finally(() => {
+    if (item.previewTabId !== undefined) wbLivePreviews.delete(item.previewTabId);
+  });
 }
 
 function handleDownloadEvents(action) {
@@ -80,8 +142,10 @@ function handleDownloadEvents(action) {
   return task;
 }
 
-function getPrintSettings() {
-  return chrome.storage.local.get({ enabled: true, mode: 'windows', printer: '' });
+function getPrintSettings(defaults = {}) {
+  return chrome.storage.local.get({
+    enabled: true, mode: 'windows', printer: '', chromeProfile: '', saveOzonLabel: false, saveWbLabel: false, ...defaults
+  });
 }
 
 async function reconcileDownloads() {
@@ -137,8 +201,8 @@ async function reconcileDownloads() {
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (message.type === 'host-status' && sender.url === chrome.runtime.getURL('popup.html')) {
-    chrome.storage.local.get('printer').then(async ({ printer }) => {
-      const response = await callHost({ command: 'print-settings', printer });
+    getPrintSettings().then(async ({ printer, chromeProfile }) => {
+      const response = await callHost({ command: 'print-settings', printer, chromeProfile });
       return response?.error === 'Неизвестная команда службы печати.'
         ? { ok: false, error: `Нужно обновить службу печати. ${SETUP_MESSAGE}` }
         : response;
@@ -146,27 +210,61 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     return true;
   }
 
-  if (message.type !== 'label-click' || sender.frameId !== 0 || !sender.tab || !isSellerUrl(sender.url)) return;
+  if (sender.frameId !== 0 || !sender.tab || !sender.documentId || !isSellerUrl(sender.url)) return;
+  if (message.type === 'ozon-label-cancel' && typeof message.clickId === 'string') {
+    handleDownloadEvents(async () => {
+      const { clicks = [] } = await chrome.storage.session.get('clicks');
+      const pending = clicks.filter((click) => !(click.clickId === message.clickId &&
+        click.tabId === sender.tab.id && click.documentId === sender.documentId));
+      if (pending.length !== clicks.length) await chrome.storage.session.set({ clicks: pending });
+    }).then(() => respond(), () => respond());
+    return true;
+  }
+  if (message.type === 'ozon-label-pdf') {
+    if (typeof message.filename !== 'string' || typeof message.clickId !== 'string' ||
+        typeof message.pdf !== 'string' || message.pdf.length > Math.ceil(2 * 1024 * 1024 / 3) * 4 ||
+        !message.pdf.startsWith('JVBERi0')) return;
+    const postingNumber = SINGLE_LABEL_FILENAME.exec(message.filename)?.[1];
+    if (!postingNumber) return;
+    handleDownloadEvents(async () => {
+      const { enabled, mode } = await getPrintSettings();
+      if (!enabled || mode !== 'windows') return { ok: false };
+      const { clicks = [] } = await chrome.storage.session.get('clicks');
+      const index = clicks.findIndex((click) => click.clickId === message.clickId &&
+        click.postingNumber === postingNumber && click.mode === 'windows' &&
+        click.tabId === sender.tab.id && click.documentId === sender.documentId &&
+        Date.now() - click.time <= DOWNLOAD_WINDOW_MS);
+      if (index < 0) return { ok: false };
+      const [click] = clicks.splice(index, 1);
+      await chrome.storage.session.set({ clicks });
+      enqueuePrint(click, { ozonPdf: message.pdf });
+      return { ok: true };
+    }).then(respond, () => respond({ ok: false }));
+    return true;
+  }
+  if (message.type !== 'label-click') return;
   if (!Number.isSafeInteger(message.time) || Math.abs(Date.now() - message.time) > 5000) return;
 
   const click = {
     time: message.time,
+    clickId: typeof message.clickId === 'string' && message.clickId.length === 36 ? message.clickId : null,
     postingNumber: message.postingNumber,
     tabId: sender.tab.id,
     documentId: sender.documentId,
     windowId: sender.tab.windowId
   };
   handleDownloadEvents(async () => {
-    const { enabled, mode, printer } = await getPrintSettings();
+    const { enabled, mode, printer, chromeProfile } = await getPrintSettings();
     if (!enabled) return;
     if (typeof click.postingNumber !== 'string' || !POSTING_NUMBER.test(click.postingNumber)) {
       await sendStatus(click, 'Не удалось однозначно определить номер отправления в строке. PDF можно открыть в загрузках Chrome.', true);
       return;
     }
     const { clicks = [] } = await chrome.storage.session.get('clicks');
-    await chrome.storage.session.set({ clicks: [...clicks, { ...click, mode, printer }] });
+    await chrome.storage.session.set({ clicks: [...clicks, { ...click, mode, printer, chromeProfile }] });
     await reconcileDownloads();
-  }).then(() => respond(), () => {
+    return { ok: true };
+  }).then(respond, () => {
     void sendStatus(click, 'Расширение не смогло обработать загрузку этикетки.', true);
     respond();
   });
@@ -188,15 +286,17 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
 });
 
-function attachSellerTab(tabId) {
-  return chrome.scripting.executeScript({ target: { tabId }, files: ['content.js'] });
+async function attachSellerTab(tabId) {
+  const target = { tabId };
+  await chrome.scripting.executeScript({ target, world: 'MAIN', files: ['ozon-download.js'] });
+  await chrome.scripting.executeScript({ target, files: ['content-status.js', 'pdf-blob.js', 'content.js'] });
 }
 
 chrome.runtime.onInstalled.addListener(async ({ reason }) => {
   if (reason !== 'install' && reason !== 'update') return;
   try {
-    const tabs = await chrome.tabs.query({ url: `${SELLER_ORIGIN}/*` });
-    await Promise.allSettled(tabs.map(({ id }) => attachSellerTab(id)));
+    const tabs = await chrome.tabs.query({ url: [`${SELLER_ORIGIN}/*`, `${WB_ORIGIN}/*`] });
+    await Promise.allSettled(tabs.map((tab) => isWbUrl(tab.url) ? attachWbTab(tab.id) : attachSellerTab(tab.id)));
   } catch (error) {
     console.warn('Не удалось подключиться к открытым вкладкам Ozon Seller.', error.message);
   }
@@ -205,6 +305,7 @@ chrome.runtime.onInstalled.addListener(async ({ reason }) => {
 chrome.tabs.onActivated.addListener(({ tabId }) => {
   void chrome.tabs.get(tabId).then((tab) => {
     if (isSellerUrl(tab.url)) return attachSellerTab(tabId);
+    if (isWbUrl(tab.url)) return attachWbTab(tabId);
   }).catch(() => {});
 });
 

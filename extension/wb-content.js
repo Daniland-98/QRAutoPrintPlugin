@@ -1,0 +1,149 @@
+(() => {
+  const runtime = chrome.runtime;
+  if (!runtime?.id || globalThis.wbLabelRuntime === runtime) return;
+  globalThis.wbLabelRuntime = runtime;
+
+  const orderAttr = '[data-assembly-order-id], [data-order-id]';
+  const orderPattern = /^[1-9]\d{0,18}$/;
+  const wbRow = '[data-testid="Table-row-view"]';
+  const wbIdCell = ':scope > :is([data-testid="Cell--id"], [class*="Table-cell--id__"])';
+  const wbTrigger = '[data-testid="On-assembly-tasks-row-button"]';
+  const wbDropdown = '[class^="Custom-dropdown-slot__"], [class*=" Custom-dropdown-slot__"]';
+  const orderRow = `${wbRow}, tr, [role="row"], ${orderAttr}`;
+  let directMode = false;
+  let printOnRowMenu = false;
+  let openedMenu;
+  let waitingUntil = 0;
+
+  async function readMode() {
+    const settings = await chrome.storage.local.get({
+      enabled: true, mode: 'windows', wbSource: 'preview', wbTokenAvailable: false, wbPrintOnRowMenu: false
+    });
+    directMode = settings.enabled && settings.mode === 'windows'
+      && settings.wbSource === 'api' && settings.wbTokenAvailable;
+    printOnRowMenu = settings.wbPrintOnRowMenu === true;
+  }
+
+  function getStickerMenuItem(target) {
+    const item = target.closest('[aria-labelledby]');
+    if (!item || item.getAttribute('aria-disabled') === 'true') return null;
+    const label = document.getElementById(item.getAttribute('aria-labelledby'));
+    return item.contains(label) && label.textContent.trim() === 'Печать стикеров' ? item : null;
+  }
+
+  function getOrderId(row) {
+    if (!row) return null;
+    const ids = new Set();
+    // The FBS supply table renders the assembly order ID in the primary line of its id column.
+    if (row.matches(wbRow)) {
+      for (const line of row.querySelectorAll(`${wbIdCell} [class^="PrimaryTableLine__"]`)) {
+        const value = line.textContent.trim();
+        if (line.closest(wbRow) === row && orderPattern.test(value)) ids.add(value);
+      }
+    }
+    for (const element of [row, ...row.querySelectorAll(orderAttr)]) {
+      for (const name of ['data-assembly-order-id', 'data-order-id']) {
+        const value = element.getAttribute(name);
+        if (orderPattern.test(value || '')) ids.add(value);
+      }
+    }
+    for (const match of row.innerText.matchAll(/(?:ID\s+сборочного задания|номер\s+сборочного задания|сборочное задание(?=\s*[:№]))\s*[:№]?\s*([1-9]\d{0,18})(?!\d)/giu)) {
+      ids.add(match[1]);
+    }
+    return ids.size === 1 ? ids.values().next().value : null;
+  }
+
+  function getWbStickerMenus() {
+    return [...document.querySelectorAll(wbDropdown)].filter((menu) => (
+      menu.getClientRects().length > 0
+      && [...menu.querySelectorAll('[aria-labelledby]')].some((item) => getStickerMenuItem(item) === item)
+    ));
+  }
+
+  function isMenuNearTrigger(menu, trigger) {
+    const popup = menu.getBoundingClientRect();
+    const button = trigger.getBoundingClientRect();
+    const verticalGap = Math.max(0, popup.top - button.bottom, button.top - popup.bottom);
+    return popup.left <= button.right + 24 && popup.right >= button.left - 24 && verticalGap <= 32;
+  }
+
+  function getMenuOrder(item) {
+    const row = item.closest(orderRow);
+    const localId = getOrderId(row);
+    if (row) return localId;
+    if (!openedMenu?.trigger.isConnected || openedMenu.trigger.getAttribute('aria-expanded') === 'false') return null;
+    if (!openedMenu.row.isConnected || getOrderId(openedMenu.row) !== openedMenu.id) return null;
+
+    const popupIds = (openedMenu.trigger.getAttribute('aria-controls') || '').split(/\s+/);
+    if (popupIds.some((id) => id && document.getElementById(id)?.contains(item))) return openedMenu.id;
+    const menu = item.closest('[role="menu"]');
+    const labels = (menu?.getAttribute('aria-labelledby') || '').split(/\s+/);
+    if (openedMenu.trigger.id && labels.includes(openedMenu.trigger.id)) return openedMenu.id;
+
+    // WB's FBS actions render their menu in a separate portal without an ARIA link to the button.
+    if (!openedMenu.trigger.matches(wbTrigger)) return null;
+    const slot = item.closest(wbDropdown);
+    const visibleMenus = getWbStickerMenus();
+    if (slot && !openedMenu.previousMenus.includes(slot) && visibleMenus.length === 1
+        && visibleMenus[0] === slot && isMenuNearTrigger(slot, openedMenu.trigger)) {
+      return openedMenu.id;
+    }
+    return null;
+  }
+
+  async function onClick(event) {
+    if (!event.isTrusted || !(event.target instanceof Element)) return;
+    if (!chrome.runtime?.id) {
+      document.removeEventListener('click', onClick, true);
+      return;
+    }
+    const time = Date.now();
+    const item = getStickerMenuItem(event.target);
+    const print = !!item;
+    const rowMenu = !print && directMode && printOnRowMenu ? event.target.closest(wbTrigger) : null;
+    const fromRowMenu = !!rowMenu && !rowMenu.matches(':disabled, [aria-disabled="true"]');
+    const orderId = fromRowMenu ? getOrderId(rowMenu.closest(wbRow))
+      : print && directMode ? getMenuOrder(item) : null;
+    if (orderId) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (event.detail > 1) return;
+      const trigger = openedMenu?.trigger;
+      openedMenu = null;
+      if (item?.isConnected && trigger?.matches(wbTrigger) && trigger.closest(wbRow)) trigger.click();
+      try {
+        await chrome.runtime.sendMessage({ type: 'wb-api-click', time, orderId, fromRowMenu });
+      } catch (error) {
+        if (/context invalidated/i.test(error?.message || '')) {
+          document.removeEventListener('click', onClick, true);
+        }
+        globalThis.labelStatus.show('Обновите страницу WB и повторите печать.', true);
+      }
+      return;
+    }
+
+    if (event.detail > 1) return;
+    openedMenu = null;
+    if (!print && directMode) {
+      const trigger = event.target.closest(`${wbTrigger}, [aria-controls], [aria-haspopup]`);
+      const row = trigger?.closest(orderRow);
+      const id = getOrderId(row);
+      if (id) openedMenu = { trigger, row, id, previousMenus: trigger.matches(wbTrigger) ? getWbStickerMenus() : [] };
+    }
+    if (!print && time > waitingUntil) return;
+    waitingUntil = print ? time + 15000 : 0;
+    try {
+      await chrome.runtime.sendMessage({ type: print ? 'wb-label-click' : 'wb-cancel', time, apiFallback: print && directMode });
+    } catch (error) {
+      if (/context invalidated/i.test(error?.message || '')) document.removeEventListener('click', onClick, true);
+    }
+  }
+
+  void readMode().catch(() => {});
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && ['enabled', 'mode', 'wbSource', 'wbTokenAvailable', 'wbPrintOnRowMenu'].some((key) => key in changes)) {
+      void readMode().catch(() => { directMode = false; });
+    }
+  });
+  document.addEventListener('click', onClick, { capture: true });
+})();

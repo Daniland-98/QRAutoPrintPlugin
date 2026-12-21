@@ -3,26 +3,14 @@
   if (!runtime?.id || globalThis.ozonLabelRuntime === runtime) return;
   globalThis.ozonLabelRuntime = runtime;
 
-  let toast;
-  let dismissTimer;
+  const pendingLabels = new Map();
+  const downloadOnRetry = new Set();
+  let printInMemory = false;
 
-  function showStatus(message, failed) {
-    if (!document.body) return;
-    if (!toast?.isConnected) {
-      toast = document.createElement('div');
-      toast.style.cssText = 'all: initial; position: fixed; bottom: 24px; right: 24px; z-index: 2147483647';
-      const notice = document.createElement('div');
-      notice.setAttribute('role', 'status');
-      notice.style.cssText = 'max-width: 340px; padding: 12px 16px; border-radius: 8px; color: white; font: 14px/1.45 system-ui; box-shadow: 0 4px 16px #0003';
-      toast.attachShadow({ mode: 'open' }).append(notice);
-      document.body.append(toast);
-    }
-
-    const notice = toast.shadowRoot.firstChild;
-    notice.style.background = failed ? '#932525' : '#24415d';
-    notice.textContent = message;
-    clearTimeout(dismissTimer);
-    dismissTimer = setTimeout(() => toast?.remove(), failed ? 9000 : 3500);
+  async function readMode() {
+    const { enabled, mode } = await chrome.storage.local.get({ enabled: true, mode: 'windows' });
+    printInMemory = enabled && mode === 'windows';
+    if (!printInMemory) pendingLabels.clear();
   }
 
   function getPostingNumber(row) {
@@ -44,19 +32,70 @@
 
     const time = Date.now();
     const postingNumber = getPostingNumber(button.closest('tr'));
+    const clickId = crypto.randomUUID();
     try {
-      await chrome.runtime.sendMessage({ type: 'label-click', time, postingNumber });
+      const recorded = chrome.runtime.sendMessage({ type: 'label-click', time, postingNumber, clickId });
+      if (printInMemory && postingNumber && !downloadOnRetry.delete(postingNumber)) {
+        const click = { clickId, recorded, time };
+        pendingLabels.set(postingNumber, click);
+        setTimeout(() => {
+          if (pendingLabels.get(postingNumber) === click) pendingLabels.delete(postingNumber);
+        }, 60_000);
+      }
+      await recorded;
     } catch (error) {
       if (/context invalidated/i.test(error?.message || '')) {
         document.removeEventListener('click', onLabelClick, true);
         return;
       }
-      showStatus('Обновите страницу Ozon, чтобы подключить расширение.', true);
+      globalThis.labelStatus.show('Обновите страницу Ozon, чтобы подключить расширение.', true);
     }
   }
 
-  document.addEventListener('click', onLabelClick, { capture: true });
-  runtime.onMessage.addListener((message) => {
-    if (message.type === 'print-status') showStatus(message.text, message.failed);
+  async function submitPdf(click, postingNumber, filename, url) {
+    try {
+      // Start reading before the website can revoke its temporary URL.
+      const pdf = await readPdfBlob(url, 2 * 1024 * 1024);
+      if (!pdf || !(await click.recorded)?.ok) throw new Error('Ozon label could not be read.');
+      const response = await chrome.runtime.sendMessage({
+        type: 'ozon-label-pdf', clickId: click.clickId, filename, pdf
+      });
+      if (!response?.ok) throw new Error('Ozon label could not be queued.');
+    } catch {
+      if (pendingLabels.get(postingNumber) !== click) return;
+      pendingLabels.delete(postingNumber);
+      downloadOnRetry.add(postingNumber);
+      try {
+        await chrome.runtime.sendMessage({ type: 'ozon-label-cancel', clickId: click.clickId });
+      } catch {
+        // The extension may have been reloaded while the PDF was being read.
+      }
+      globalThis.labelStatus.show('Не удалось передать PDF напрямую. Нажмите «Этикетка» ещё раз, чтобы использовать штатную загрузку.', true);
+    }
+  }
+
+  function onPdfOffered(event) {
+    if (!printInMemory || !chrome.runtime?.id || !event.cancelable || event.target !== window ||
+        typeof event.detail !== 'string' || event.detail.length > 512) return;
+    let data;
+    try { data = JSON.parse(event.detail); } catch { return; }
+    if (typeof data?.filename !== 'string' || typeof data?.url !== 'string' ||
+        !data.url.startsWith(`blob:${location.origin}/`)) return;
+    const postingNumber = /^posting-label-(\d{5,20}-\d{1,20}-\d{1,20})\.pdf$/i.exec(data.filename)?.[1];
+    const click = pendingLabels.get(postingNumber);
+    if (!click || Date.now() - click.time > 60_000) return;
+    event.preventDefault();
+    if (click.claimed) return;
+    click.claimed = true;
+    void submitPdf(click, postingNumber, data.filename, data.url);
+  }
+
+  void readMode().catch(() => {});
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && ('enabled' in changes || 'mode' in changes)) {
+      void readMode().catch(() => { printInMemory = false; });
+    }
   });
+  window.addEventListener('qr-autoprint:ozon-pdf', onPdfOffered);
+  document.addEventListener('click', onLabelClick, { capture: true });
 })();

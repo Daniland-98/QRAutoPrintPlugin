@@ -16,20 +16,27 @@ using Windows.Storage.Streams;
 
 internal static class PrintHost
 {
-    private const int MaxMessageBytes = 16 * 1024;
+    private const int MaxMessageBytes = 3 * 1024 * 1024;
+    private const int MaxInMemoryPdfBytes = 2 * 1024 * 1024;
     private const long MaxPdfBytes = 20 * 1024 * 1024;
     private const uint MaxPages = 20;
     private const double WidthMm = 58;
     private const double HeightMm = 40;
     private const double MmPerInch = 25.4;
-    private static readonly JavaScriptSerializer Json = new JavaScriptSerializer();
+    private static readonly JavaScriptSerializer Json = new JavaScriptSerializer { MaxJsonLength = MaxMessageBytes };
     private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
 
     private sealed class Request
     {
         public string command { get; set; }
         public string filename { get; set; }
+        public string pdf { get; set; }
+        public string orderId { get; set; }
+        public string stickerSize { get; set; }
+        public bool automaticStickerSize { get; set; }
+        public bool saveWbLabel { get; set; }
         public string printer { get; set; }
+        public string chromeProfile { get; set; }
     }
 
     private sealed class Settings
@@ -117,9 +124,28 @@ internal static class PrintHost
         if (request == null)
             throw new InvalidDataException("Неизвестная команда службы печати.");
 
-        bool configured = request.command == "print-settings" || request.command == "print-configured";
+        if (request.command == "wb-token-status") return new { ok = true, available = WbApi.HasToken() };
+        if (request.command == "wb-token-settings")
+        {
+            WbApi.ShowTokenSettings();
+            return new { ok = true, available = WbApi.HasToken() };
+        }
+
+        const string chromeProfileSuffix = "-chrome-profile";
+        if (request.command != null && request.command.EndsWith(chromeProfileSuffix, StringComparison.Ordinal))
+        {
+            if (String.IsNullOrEmpty(request.chromeProfile) || !String.IsNullOrWhiteSpace(request.printer))
+                throw new InvalidDataException("Выберите набор печати Chrome.");
+            request.command = request.command.Substring(0, request.command.Length - chromeProfileSuffix.Length);
+        }
+
+        bool wbOrder = request.command == "print-wb-order";
+        bool wbPreview = request.command == "print-wb-pdf";
+        bool wb = wbOrder || wbPreview;
+        bool ozonPdf = request.command == "print-ozon-pdf";
+        bool configured = wb || ozonPdf || request.command == "print-settings" || request.command == "print-configured";
         bool status = request.command == "print-settings" || request.command == "printers" || request.command == "status";
-        if (!status && request.command != "print-configured" && request.command != "print-selected" && request.command != "print")
+        if (!status && !configured && request.command != "print-selected" && request.command != "print")
             throw new InvalidDataException("Неизвестная команда службы печати.");
 
         string settingsPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "printer.json");
@@ -130,7 +156,10 @@ internal static class PrintHost
         {
             string requested = request.printer;
             bool manual = !String.IsNullOrWhiteSpace(requested);
-            var chrome = configured && !manual ? ChromePrintPreferences.Read() : null;
+            var profiles = new List<ChromePrintPreferences>();
+            var chrome = configured && (!manual || status)
+                ? ChromePrintPreferences.Read(request.chromeProfile, status, out profiles) : null;
+            if (manual) chrome = null;
             if (chrome != null) requested = chrome.Printer;
             if (String.IsNullOrWhiteSpace(requested)) requested = settings.printer;
             if (String.IsNullOrWhiteSpace(requested)) requested = job.PrinterSettings.PrinterName;
@@ -138,9 +167,13 @@ internal static class PrintHost
             string selectionError = null;
             PaperSize paper = null;
             bool labelStock = false;
-            bool chromePaper = false;
             var scale = ChromePrintPreferences.Scaling.ActualSize;
-            if (selected == null)
+            int scalePercent = 100;
+            if (configured && !manual && chrome == null && !String.IsNullOrEmpty(request.chromeProfile))
+            {
+                selectionError = "Выбранный набор печати Chrome недоступен. Выберите другой набор в расширении.";
+            }
+            else if (selected == null)
             {
                 selectionError = chrome == null
                     ? "Выберите установленный принтер."
@@ -159,14 +192,22 @@ internal static class PrintHost
                 }
                 else
                 {
-                    paper = chrome == null ? null : chrome.FindPaper(job.PrinterSettings);
-                    chromePaper = paper != null;
-                    if (chromePaper)
+                    if (job.PrinterSettings.CanDuplex) job.PrinterSettings.Duplex = Duplex.Simplex;
+                    if (chrome != null)
                     {
-                        labelStock = IsLabelPaper(paper);
+                        paper = chrome.FindPaper(job.PrinterSettings);
+                        if (paper != null) job.DefaultPageSettings.PaperSize = paper;
+                        else if (chrome.HasPaper)
+                            selectionError = "Формат «" + chrome.Paper + "» из Chrome недоступен на выбранном принтере.";
+                        paper = job.DefaultPageSettings.PaperSize;
+                        labelStock = wb ? IsWbLabelPaper(paper) : IsLabelPaper(paper);
                         scale = chrome.Scale;
-                        job.DefaultPageSettings.PaperSize = paper;
-                        job.DefaultPageSettings.Landscape = !labelStock && chrome.Landscape;
+                        scalePercent = chrome.ScalePercent;
+                        chrome.ApplyPrinterOptions(job, labelStock);
+                    }
+                    else if (wbPreview)
+                    {
+                        paper = job.DefaultPageSettings.PaperSize;
                     }
                     else
                     {
@@ -182,7 +223,7 @@ internal static class PrintHost
                             paper = job.DefaultPageSettings.PaperSize;
                         }
                     }
-                    if (!labelStock && scale == ChromePrintPreferences.Scaling.ActualSize)
+                    if (chrome == null && !wb && !labelStock)
                     {
                         paper = job.DefaultPageSettings.PaperSize;
                         var area = job.DefaultPageSettings.PrintableArea;
@@ -199,12 +240,23 @@ internal static class PrintHost
                     printer = selectionError == null ? selected.name : null,
                     printers = queues,
                     requestedPrinter = manual ? request.printer : null,
+                    requestedChromeProfile = manual ? null : request.chromeProfile,
+                    chromeProfileName = chrome == null ? null : chrome.ProfileName,
+                    chromeProfiles = profiles.ConvertAll(profile => new {
+                        id = profile.ProfileId,
+                        name = profile.ProfileName,
+                        printer = profile.Printer,
+                        paper = profile.Paper,
+                        scaling = profile.Scale.ToString(),
+                        scalePercent = profile.ScalePercent,
+                        available = queues.Exists(queue => queue.available
+                            && String.Equals(queue.name, profile.Printer, StringComparison.OrdinalIgnoreCase))
+                    }),
                     paper = paper == null ? null : paper.PaperName,
                     labelStock,
                     source = manual ? "manual" : chrome == null ? "windows" : "chrome",
-                    chromePaper,
                     scaling = scale.ToString(),
-                    scalePercent = chromePaper ? chrome.ScalePercent : 100,
+                    scalePercent,
                     selectionError
                 };
             }
@@ -212,22 +264,45 @@ internal static class PrintHost
             if (selectionError != null) throw new InvalidDataException(selectionError);
             job.DefaultPageSettings.Margins = new Margins(0, 0, 0, 0);
             job.PrinterSettings.Copies = 1;
-            if (job.PrinterSettings.CanDuplex) job.PrinterSettings.Duplex = Duplex.Simplex;
-            job.DocumentName = "Ozon - 58x40";
+            job.DocumentName = wb ? "WB sticker" : "Ozon - 58x40";
             job.PrintController = new StandardPrintController();
 
             var resolution = job.DefaultPageSettings.PrinterResolution;
             int dpiX = resolution.X > 0 ? resolution.X : 300;
             int dpiY = resolution.Y > 0 ? resolution.Y : 300;
-            var labels = ReadPdf(request.filename, Math.Min(600, dpiX), Math.Min(600, dpiY));
+            dpiX = Math.Min(600, dpiX);
+            dpiY = Math.Min(600, dpiY);
+            string stickerSize = request.stickerSize;
+            if (wbOrder && (request.automaticStickerSize || String.IsNullOrEmpty(stickerSize)))
+                stickerSize = IsLabelPaper(job.DefaultPageSettings.PaperSize) ? "58x40" : "40x30";
+            byte[] stickerPng = null;
+            var labels = wbOrder ? ReadWbOrder(request.orderId, stickerSize, out stickerPng)
+                : wbPreview || ozonPdf ? ReadPdfContent(request.pdf, dpiX, dpiY, wbPreview)
+                : ReadPdf(request.filename, dpiX, dpiY);
             try
             {
-                Print(job, labels, labelStock, scale, chromePaper ? chrome.ScalePercent : 100);
+                if (chrome == null && wbPreview && IsWbLabelPaper(job.DefaultPageSettings.PaperSize))
+                {
+                    labelStock = true;
+                    job.DefaultPageSettings.Landscape = false;
+                    scale = ChromePrintPreferences.Scaling.PrintableArea;
+                }
+                else if (chrome == null && wb)
+                {
+                    labelStock = ConfigureWbPaper(job, labels[0]);
+                    scale = ChromePrintPreferences.Scaling.ActualSize;
+                    scalePercent = 100;
+                }
+                Print(job, labels, labelStock, scale, scalePercent);
             }
             finally
             {
                 foreach (var label in labels) label.Dispose();
             }
+            // Leave room for reply metadata within Chrome's 1 MiB native messaging limit.
+            const int MaxReplyPngBytes = (1024 * 1024 - 4096) / 4 * 3;
+            if (request.saveWbLabel && stickerPng != null && stickerPng.Length <= MaxReplyPngBytes)
+                return new { ok = true, printer = selected.name, stickerPng = Convert.ToBase64String(stickerPng) };
             return new { ok = true, printer = selected.name };
         }
     }
@@ -286,6 +361,79 @@ internal static class PrintHost
             && Math.Abs(paper.Height * MmPerInch / 100 - HeightMm) <= 1;
     }
 
+    private static bool IsWbLabelPaper(PaperSize paper)
+    {
+        return IsLabelPaper(paper) || (Math.Abs(paper.Width * MmPerInch / 100 - 40) <= 4
+            && Math.Abs(paper.Height * MmPerInch / 100 - 30) <= 1);
+    }
+
+    private static bool ConfigureWbPaper(PrintDocument job, Label label)
+    {
+        PaperSize match = null;
+        double closest = Double.MaxValue;
+        foreach (PaperSize paper in job.PrinterSettings.PaperSizes)
+        {
+            double widthDifference = Math.Abs(paper.Width - label.Width);
+            double heightDifference = Math.Abs(paper.Height - label.Height);
+            if (widthDifference <= 4 * 100 / MmPerInch && heightDifference <= 1 * 100 / MmPerInch
+                && widthDifference + heightDifference < closest)
+            {
+                match = paper;
+                closest = widthDifference + heightDifference;
+            }
+        }
+
+        if (match != null)
+        {
+            job.DefaultPageSettings.PaperSize = match;
+            job.DefaultPageSettings.Landscape = false;
+        }
+        RectangleF area = job.DefaultPageSettings.PrintableArea;
+        // The driver may round the printable area to whole device dots.
+        if (area.Width + 1 < label.Width || area.Height + 1 < label.Height)
+            throw new InvalidDataException("Стикер WB не помещается на бумаге принтера при масштабе 100%.");
+        return match != null;
+    }
+
+    private static List<Label> ReadPdfContent(string encoded, int dpiX, int dpiY, bool wb)
+    {
+        if (String.IsNullOrEmpty(encoded) || encoded.Length > ((MaxInMemoryPdfBytes + 2) / 3) * 4)
+            throw new InvalidDataException("Служба не получила PDF этикетки допустимого размера.");
+        byte[] bytes;
+        try
+        {
+            bytes = Convert.FromBase64String(encoded);
+        }
+        catch (FormatException)
+        {
+            throw new InvalidDataException("Служба не получила PDF этикетки.");
+        }
+        if (bytes.Length < 5 || bytes.Length > MaxInMemoryPdfBytes || Encoding.ASCII.GetString(bytes, 0, 5) != "%PDF-")
+            throw new InvalidDataException("Полученные данные не похожи на PDF этикетки.");
+
+        using (var buffer = new InMemoryRandomAccessStream())
+        {
+            using (var writer = new DataWriter(buffer))
+            {
+                writer.WriteBytes(bytes);
+                GetResult(writer.StoreAsync());
+                writer.DetachStream();
+            }
+            buffer.Seek(0);
+            var pdf = GetResult(PdfDocument.LoadFromStreamAsync(buffer));
+            return ReadLabels(pdf, dpiX, dpiY, wb);
+        }
+    }
+
+    private static List<Label> ReadWbOrder(string orderId, string size, out byte[] stickerPng)
+    {
+        int width, height;
+        Bitmap sticker = WbApi.FetchSticker(orderId, size, out width, out height, out stickerPng);
+        return new List<Label> {
+            new Label { Image = sticker, Width = (float)(width * 100 / MmPerInch), Height = (float)(height * 100 / MmPerInch) }
+        };
+    }
+
     private static List<Label> ReadPdf(string filename, int dpiX, int dpiY)
     {
         if (String.IsNullOrWhiteSpace(filename) || filename.Length < 4
@@ -306,6 +454,13 @@ internal static class PrintHost
 
         var storage = GetResult(StorageFile.GetFileFromPathAsync(filename));
         var pdf = GetResult(PdfDocument.LoadFromFileAsync(storage));
+        return ReadLabels(pdf, dpiX, dpiY, false);
+    }
+
+    private static List<Label> ReadLabels(PdfDocument pdf, int dpiX, int dpiY, bool wb)
+    {
+        if (wb && pdf.PageCount != 1)
+            throw new InvalidDataException("Для автопечати WB нужен PDF с одним стикером.");
         if (pdf.PageCount == 0 || pdf.PageCount > MaxPages)
             throw new InvalidDataException("В PDF должно быть от 1 до 20 страниц этикеток.");
 
@@ -316,7 +471,7 @@ internal static class PrintHost
             {
                 using (var page = pdf.GetPage(index))
                 {
-                    labels.Add(RenderLabel(page, dpiX, dpiY));
+                    labels.Add(RenderLabel(page, dpiX, dpiY, wb));
                 }
             }
             return labels;
@@ -328,17 +483,22 @@ internal static class PrintHost
         }
     }
 
-    private static Label RenderLabel(PdfPage page, int dpiX, int dpiY)
+    private static Label RenderLabel(PdfPage page, int dpiX, int dpiY, bool wb)
     {
         double widthIn = page.Size.Width / 96.0;
         double heightIn = page.Size.Height / 96.0;
         bool rotate = heightIn > widthIn;
         double labelWidth = rotate ? heightIn : widthIn;
         double labelHeight = rotate ? widthIn : heightIn;
-        if (Math.Abs(labelWidth * MmPerInch - WidthMm) > 0.8
-            || Math.Abs(labelHeight * MmPerInch - HeightMm) > 0.8)
+        bool standard = Math.Abs(labelWidth * MmPerInch - WidthMm) <= 0.8
+            && Math.Abs(labelHeight * MmPerInch - HeightMm) <= 0.8;
+        bool smallWb = wb && Math.Abs(labelWidth * MmPerInch - 40) <= 0.8
+            && Math.Abs(labelHeight * MmPerInch - 30) <= 0.8;
+        if (!standard && !smallWb)
         {
-            throw new InvalidDataException("PDF не напечатан. Размер страницы отличается от 58 × 40 мм.");
+            throw new InvalidDataException(wb
+                ? "Для автопечати WB нужен стикер 40 × 30 или 58 × 40 мм."
+                : "PDF не напечатан. Размер страницы отличается от 58 × 40 мм.");
         }
 
         var options = new PdfPageRenderOptions

@@ -6,6 +6,15 @@ const status = document.querySelector('#status');
 const lastJob = document.querySelector('#last-job');
 const refresh = document.querySelector('#refresh');
 const fileSettings = document.querySelector('#file-settings');
+const saveOzonLabel = document.querySelector('#save-ozon-label');
+const saveWbLabel = document.querySelector('#save-wb-label');
+const wbSettings = document.querySelector('#wb-settings');
+const wbSource = document.querySelector('#wb-source');
+const wbPrintOnRowMenu = document.querySelector('#wb-print-on-row-menu');
+const wbSize = document.querySelector('#wb-size');
+const wbSizeField = document.querySelector('#wb-size-field');
+const wbStatus = document.querySelector('#wb-status');
+const wbToken = document.querySelector('#wb-token');
 let statusRequest = 0;
 
 function showStatus(text, failed = false) {
@@ -21,20 +30,43 @@ function showLastJob(job) {
   lastJob.toggleAttribute('data-error', job.failed);
 }
 
-function showPrinters(printers, selected) {
+function formatScale(scaling, percent) {
+  const scales = { PrintableArea: 'по области печати', Paper: 'по размеру бумаги' };
+  return scales[scaling] || `${percent}%`;
+}
+
+function showPrintChoices({ printers = [], chromeProfiles = [], requestedPrinter, requestedChromeProfile }) {
   printerSelect.replaceChildren(new Option('Как в Chrome (автоматически)', ''));
-  for (const printer of printers) {
-    const option = new Option(printer.available ? printer.name : `${printer.name} — через Chrome`, printer.name);
-    option.disabled = !printer.available;
-    printerSelect.add(option);
+  if (chromeProfiles.length) {
+    const profiles = document.createElement('optgroup');
+    profiles.label = 'Сохранённые в Chrome';
+    for (const profile of chromeProfiles) {
+      const label = [profile.name, profile.printer, profile.paper, formatScale(profile.scaling, profile.scalePercent)]
+        .filter(Boolean).join(' · ');
+      const option = new Option(label, `chrome:${profile.id}`);
+      option.title = label;
+      option.disabled = !profile.available;
+      profiles.append(option);
+    }
+    printerSelect.append(profiles);
   }
-  if (selected && !printers.some((printer) => printer.name === selected)) {
-    const missing = new Option(`${selected} — недоступен`, selected);
+  const windowsPrinters = document.createElement('optgroup');
+  windowsPrinters.label = 'Принтеры Windows';
+  for (const printer of printers) {
+    const option = new Option(printer.available ? printer.name : `${printer.name} — через Chrome`, `printer:${printer.name}`);
+    option.disabled = !printer.available;
+    windowsPrinters.append(option);
+  }
+  if (windowsPrinters.children.length) printerSelect.append(windowsPrinters);
+  const selected = requestedPrinter ? `printer:${requestedPrinter}`
+    : requestedChromeProfile ? `chrome:${requestedChromeProfile}` : '';
+  if (selected && !Array.from(printerSelect.options).some((option) => option.value === selected)) {
+    const missing = new Option(`${requestedPrinter || requestedChromeProfile} — недоступно`, selected);
     missing.disabled = true;
     printerSelect.add(missing);
   }
-  printerSelect.value = selected || '';
-  printerSelect.disabled = !printers.some((printer) => printer.available);
+  printerSelect.value = selected;
+  printerSelect.disabled = !selected && !printers.some((printer) => printer.available);
 }
 
 async function refreshStatus() {
@@ -51,8 +83,8 @@ async function refreshStatus() {
       if (request !== statusRequest) return;
       fileSettings.hidden = allowed;
       showStatus(allowed
-        ? 'После скачивания PDF откроется в Chrome. Нажмите Ctrl+P и выберите принтер.'
-        : 'Разрешите «Открывать файлы по ссылкам» в настройках расширения, чтобы Chrome мог открыть скачанный PDF.', !allowed);
+        ? 'Ozon откроет скачанный PDF, WB покажет предпросмотр. Для печати нажмите Ctrl+P.'
+        : 'Включите «Открывать файлы по ссылкам», чтобы Chrome мог открыть скачанный PDF Ozon. WB открывает предпросмотр сам.', !allowed);
       return;
     }
 
@@ -61,19 +93,18 @@ async function refreshStatus() {
     const response = await chrome.runtime.sendMessage({ type: 'host-status' });
     if (request !== statusRequest) return;
     if (!response?.ok || !Array.isArray(response.printers)) {
-      showPrinters([], null);
+      showPrintChoices({});
       showStatus(response?.error || 'Не удалось получить список принтеров Windows.', true);
       return;
     }
 
-    showPrinters(response.printers, response.requestedPrinter);
+    showPrintChoices(response);
     if (!response.printer) {
       showStatus(response.selectionError || 'Выберите принтер.', true);
     } else {
-      const source = response.source === 'chrome' ? 'Из Chrome' :
+      const source = response.source === 'chrome' ? ['Из Chrome', response.chromeProfileName].filter(Boolean).join(' · ') :
         response.source === 'windows' ? 'Параметры Windows' : 'Выбранный принтер';
-      const scales = { PrintableArea: 'по области печати', Paper: 'по размеру бумаги' };
-      const scale = scales[response.scaling] || `${response.scalePercent}%`;
+      const scale = formatScale(response.scaling, response.scalePercent);
       showStatus(`${source}: ${response.printer} · ${response.paper} · ${scale}.`);
     }
   } catch {
@@ -83,26 +114,81 @@ async function refreshStatus() {
   }
 }
 
-chrome.storage.local.get(['enabled', 'mode']).then(({ enabled = true, mode = 'windows' }) => {
-  toggle.checked = enabled;
+chrome.storage.local.get({ enabled: true, mode: 'windows', saveOzonLabel: false, saveWbLabel: false }).then((settings) => {
+  toggle.checked = settings.enabled;
   toggle.disabled = false;
-  modeSelect.value = mode;
+  modeSelect.value = settings.mode;
   modeSelect.disabled = false;
+  saveOzonLabel.checked = settings.saveOzonLabel;
+  saveOzonLabel.disabled = false;
+  saveWbLabel.checked = settings.saveWbLabel;
+  saveWbLabel.disabled = false;
   return refreshStatus();
 }).catch(() => showStatus('Не удалось прочитать настройки печати.', true));
 
 toggle.addEventListener('change', () => chrome.storage.local.set({ enabled: toggle.checked }));
+saveOzonLabel.addEventListener('change', () => chrome.storage.local.set({ saveOzonLabel: saveOzonLabel.checked }));
+saveWbLabel.addEventListener('change', () => chrome.storage.local.set({ saveWbLabel: saveWbLabel.checked }));
 modeSelect.addEventListener('change', async () => {
   await chrome.storage.local.set({ mode: modeSelect.value });
   await refreshStatus();
 });
 printerSelect.addEventListener('change', async () => {
-  await chrome.storage.local.set({ printer: printerSelect.value });
+  const choice = printerSelect.value;
+  await chrome.storage.local.set({
+    printer: choice.startsWith('printer:') ? choice.slice('printer:'.length) : '',
+    chromeProfile: choice.startsWith('chrome:') ? choice.slice('chrome:'.length) : ''
+  });
   await refreshStatus();
 });
 refresh.addEventListener('click', refreshStatus);
 fileSettings.addEventListener('click', () => chrome.tabs.create({ url: `chrome://extensions/?id=${chrome.runtime.id}` }));
+
+async function refreshWbSettings() {
+  const { wbSource: source = 'preview', wbStickerSize = '', wbTokenAvailable = false, wbPrintOnRowMenu: printOnRowMenu = false } =
+    await chrome.storage.local.get(['wbSource', 'wbStickerSize', 'wbTokenAvailable', 'wbPrintOnRowMenu']);
+  wbSource.value = source;
+  wbSource.options[1].disabled = !wbTokenAvailable;
+  wbSource.disabled = false;
+  wbPrintOnRowMenu.checked = printOnRowMenu;
+  wbPrintOnRowMenu.disabled = source !== 'api' || !wbTokenAvailable;
+  wbSize.value = wbStickerSize;
+  wbSizeField.hidden = source !== 'api';
+  wbStatus.textContent = wbTokenAvailable
+    ? 'Токен хранится в Windows.'
+    : 'Для печати без окна укажите базовый токен «Маркетплейс», «Только чтение».';
+}
+
+wbSettings.addEventListener('toggle', async () => {
+  if (!wbSettings.open) return;
+  wbToken.disabled = true;
+  try {
+    const response = await chrome.runtime.sendMessage({ type: 'wb-token-status' });
+    await refreshWbSettings();
+    wbToken.disabled = !response?.ok;
+    if (!response?.ok) wbStatus.textContent = 'Для настроек WB API нужна обновлённая служба Windows.';
+  } catch {
+    wbStatus.textContent = 'Не удалось подключиться к службе Windows.';
+  }
+});
+wbSource.addEventListener('change', async () => {
+  await chrome.storage.local.set({ wbSource: wbSource.value });
+  await refreshWbSettings();
+});
+wbPrintOnRowMenu.addEventListener('change', () => chrome.storage.local.set({ wbPrintOnRowMenu: wbPrintOnRowMenu.checked }));
+wbSize.addEventListener('change', () => chrome.storage.local.set({ wbStickerSize: wbSize.value }));
+wbToken.addEventListener('click', async () => {
+  wbStatus.textContent = 'Окно токена откроется в Windows.';
+  try {
+    const response = await chrome.runtime.sendMessage({ type: 'wb-token-open' });
+    if (!response?.ok) wbStatus.textContent = 'Не удалось открыть окно токена.';
+  } catch {
+    wbStatus.textContent = 'Не удалось открыть окно токена.';
+  }
+});
+
 chrome.storage.session.get('lastJob').then(({ lastJob }) => showLastJob(lastJob));
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'session' && changes.lastJob) showLastJob(changes.lastJob.newValue);
+  if (area === 'local' && changes.wbTokenAvailable && wbSettings.open) void refreshWbSettings();
 });

@@ -8,8 +8,8 @@ using System.Web.Script.Serialization;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: AssemblyTitle("Ozon — печать этикеток")]
-[assembly: AssemblyFileVersion("1.2.2.0")]
+[assembly: AssemblyTitle("Ozon и WB — печать этикеток")]
+[assembly: AssemblyFileVersion("1.6.2.0")]
 
 internal static class Setup
 {
@@ -29,7 +29,7 @@ internal static class Setup
             if (Array.IndexOf(args, "--uninstall") >= 0)
             {
                 Uninstall();
-                if (!quiet) MessageBox.Show("Служба печати удалена.", "Печать этикеток Ozon");
+                if (!quiet) MessageBox.Show("Служба печати удалена.", "Печать этикеток Ozon и WB");
                 return 0;
             }
 
@@ -40,14 +40,14 @@ internal static class Setup
                     "Служба печати установлена для текущего пользователя Windows.\n\n" +
                     "Если расширение уже установлено, обновите его на странице chrome://extensions.\n\n" +
                     "При первой установке включите «Режим разработчика», нажмите «Загрузить распакованное расширение» и выберите папку:\n" +
-                    extension, "Печать этикеток Ozon", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    extension, "Печать этикеток Ozon и WB", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             return 0;
         }
         catch (Exception error)
         {
             if (!quiet)
-                MessageBox.Show(error.Message, "Ошибка установки печати Ozon", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show(error.Message, "Ошибка установки печати Ozon и WB", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
     }
@@ -88,7 +88,7 @@ internal static class Setup
         string manifest = Path.Combine(InstallDirectory, "host.json");
         WriteJson(manifest, new {
             name = HostName,
-            description = "Print Ozon FBS labels on Windows",
+            description = "Print Ozon and WB FBS labels on Windows",
             path = executable,
             type = "stdio",
             allowed_origins = new[] { "chrome-extension://" + extensionId + "/" }
@@ -142,7 +142,7 @@ internal static class Setup
                 Path.Combine(InstallDirectory, "host.json"), StringComparison.OrdinalIgnoreCase);
         }
         if (registeredHere) Registry.CurrentUser.DeleteSubKey(RegistryPath, false);
-        foreach (string file in new[] { "host.json", "printer.json", "PrintHost.exe" })
+        foreach (string file in new[] { "host.json", "printer.json", "PrintHost.exe", "wb-api.dat" })
             File.Delete(Path.Combine(InstallDirectory, file));
     }
 

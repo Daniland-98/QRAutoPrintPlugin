@@ -23,6 +23,83 @@ input {
   accent-color: #2154a4;
 }
 
+.print-switch {
+  min-height: 28px;
+}
+
+.print-switch input {
+  appearance: none;
+  display: grid;
+  align-items: center;
+  flex: none;
+  width: 36px;
+  height: 20px;
+  box-sizing: border-box;
+  padding: 2px;
+  margin: 0;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  background: #64748b;
+}
+
+.print-switch input::before {
+  content: "";
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: white;
+}
+
+.print-switch input:checked {
+  background: #2154a4;
+}
+
+.print-switch input:checked::before {
+  justify-self: end;
+}
+
+.print-switch input:focus-visible {
+  outline: 2px solid #2154a4;
+  outline-offset: 2px;
+}
+
+.print-switch:has(input:enabled) {
+  cursor: pointer;
+}
+
+.print-switch input:disabled {
+  opacity: 0.5;
+}
+
+.print-switch-off, .print-switch-on {
+  margin-left: auto;
+  font-weight: 600;
+}
+
+.print-switch-off {
+  color: #475569;
+}
+
+.print-switch-on {
+  color: #2154a4;
+}
+
+.print-switch input:checked ~ .print-switch-off,
+.print-switch input:not(:checked) ~ .print-switch-on,
+.print-switch input:disabled ~ [aria-hidden] {
+  display: none;
+}
+
+@media (forced-colors: active) {
+  .print-switch input {
+    border-color: ButtonText;
+  }
+
+  .print-switch input::before {
+    background: ButtonText;
+  }
+}
+
 .field {
   display: grid;
   gap: 5px;
@@ -58,6 +135,26 @@ select {
 #last-job:not([data-error]) {
   background: #e8f4eb;
   color: #174e34;
+}
+
+#ozon-settings, #wb-settings {
+  margin-top: 12px;
+}
+
+#ozon-settings summary, #wb-settings summary {
+  cursor: pointer;
+  color: #17438b;
+}
+
+#wb-status {
+  margin: 8px 0;
+  font-size: 13px;
+}
+
+.wb-help {
+  display: inline-block;
+  margin-left: 8px;
+  color: #17438b;
 }
 
 button {

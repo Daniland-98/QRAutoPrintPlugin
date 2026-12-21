@@ -11,6 +11,9 @@ $metadata = Join-Path $env:WINDIR 'System32\WinMetadata'
 $references = @(
     '/r:System.Drawing.dll'
     '/r:System.Management.dll'
+    '/r:System.Net.Http.dll'
+    '/r:System.Security.dll'
+    '/r:System.Windows.Forms.dll'
     '/r:System.Web.Extensions.dll'
     "/r:$framework\System.Runtime.dll"
     "/r:$framework\System.Runtime.WindowsRuntime.dll"
@@ -25,7 +28,7 @@ $temp = Join-Path $tempRoot ('OzonLabelAutoPrint-build-' + [Guid]::NewGuid().ToS
 $null = New-Item -ItemType Directory -Path $temp
 try {
     $hostExe = Join-Path $temp 'PrintHost.exe'
-    & $compiler /nologo /target:exe /optimize+ /codepage:65001 "/out:$hostExe" @references (Join-Path $PSScriptRoot 'PrintHost.cs') (Join-Path $PSScriptRoot 'ChromePrintPreferences.cs')
+    & $compiler /nologo /target:exe /optimize+ /codepage:65001 "/out:$hostExe" @references (Join-Path $PSScriptRoot 'PrintHost.cs') (Join-Path $PSScriptRoot 'ChromePrintPreferences.cs') (Join-Path $PSScriptRoot 'WbApi.cs')
     if ($LASTEXITCODE -ne 0) { throw 'The Windows print host could not be built.' }
 
     Add-Type -AssemblyName System.IO.Compression.FileSystem

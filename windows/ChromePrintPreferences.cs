@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing.Printing;
 using System.Globalization;
@@ -22,6 +23,22 @@ internal sealed class ChromePrintPreferences
         public Printing printing { get; set; }
     }
 
+    private sealed class LocalState
+    {
+        public ProfileIndex profile { get; set; }
+    }
+
+    private sealed class ProfileIndex
+    {
+        public string last_used { get; set; }
+        public Dictionary<string, ProfileInfo> info_cache { get; set; }
+    }
+
+    private sealed class ProfileInfo
+    {
+        public string name { get; set; }
+    }
+
     private sealed class Printing
     {
         public StickySettings print_preview_sticky_settings { get; set; }
@@ -38,6 +55,10 @@ internal sealed class ChromePrintPreferences
         public Destination[] recentDestinations { get; set; }
         public MediaSize mediaSize { get; set; }
         public bool? isLandscapeEnabled { get; set; }
+        public bool? isColorEnabled { get; set; }
+        public bool? isDuplexEnabled { get; set; }
+        public bool? isDuplexShortEdge { get; set; }
+        public Dpi dpi { get; set; }
         public int? scalingTypePdf { get; set; }
         public string scaling { get; set; }
     }
@@ -50,20 +71,50 @@ internal sealed class ChromePrintPreferences
     private sealed class MediaSize
     {
         public string custom_display_name { get; set; }
+        public string display_name { get; set; }
         public string vendor_id { get; set; }
         public int width_microns { get; set; }
         public int height_microns { get; set; }
     }
 
+    private sealed class Dpi
+    {
+        public int horizontal_dpi { get; set; }
+        public int vertical_dpi { get; set; }
+    }
+
     private readonly AppState state;
 
-    private ChromePrintPreferences(AppState state)
+    private ChromePrintPreferences(string profileId, string profileName, AppState state)
     {
+        ProfileId = profileId;
+        ProfileName = profileName;
         this.state = state;
     }
 
+    public string ProfileId { get; private set; }
+    public string ProfileName { get; private set; }
     public string Printer { get { return state.recentDestinations[0].id; } }
-    public bool Landscape { get { return state.isLandscapeEnabled == true; } }
+    public bool HasPaper
+    {
+        get
+        {
+            var media = state.mediaSize;
+            return media != null && media.width_microns > 0 && media.height_microns > 0
+                && media.width_microns <= 10000000 && media.height_microns <= 10000000;
+        }
+    }
+    public string Paper
+    {
+        get
+        {
+            if (!HasPaper) return null;
+            var media = state.mediaSize;
+            if (!String.IsNullOrWhiteSpace(media.custom_display_name)) return media.custom_display_name;
+            if (!String.IsNullOrWhiteSpace(media.display_name)) return media.display_name;
+            return String.Format("{0:0.#} × {1:0.#} мм", media.width_microns / 1000d, media.height_microns / 1000d);
+        }
+    }
     public Scaling Scale
     {
         get
@@ -91,9 +142,8 @@ internal sealed class ChromePrintPreferences
 
     public PaperSize FindPaper(PrinterSettings printer)
     {
+        if (!HasPaper) return null;
         var media = state.mediaSize;
-        if (media == null || media.width_microns <= 0 || media.height_microns <= 0
-            || media.width_microns > 10000000 || media.height_microns > 10000000) return null;
 
         PaperSize closest = null;
         int bestDifference = Int32.MaxValue;
@@ -104,6 +154,7 @@ internal sealed class ChromePrintPreferences
             if (widthDifference > 600 || heightDifference > 600) continue;
 
             if (String.Equals(paper.PaperName, media.custom_display_name, StringComparison.OrdinalIgnoreCase)
+                || String.Equals(paper.PaperName, media.display_name, StringComparison.OrdinalIgnoreCase)
                 || paper.RawKind.ToString(CultureInfo.InvariantCulture) == media.vendor_id)
                 return paper;
             if (widthDifference + heightDifference < bestDifference)
@@ -115,49 +166,99 @@ internal sealed class ChromePrintPreferences
         return closest;
     }
 
-    public static ChromePrintPreferences Read()
+    public void ApplyPrinterOptions(PrintDocument job, bool labelStock)
     {
+        if (state.isLandscapeEnabled.HasValue) job.DefaultPageSettings.Landscape = state.isLandscapeEnabled.Value;
+        else if (labelStock) job.DefaultPageSettings.Landscape = false;
+        if (state.isColorEnabled.HasValue && job.PrinterSettings.SupportsColor)
+            job.DefaultPageSettings.Color = state.isColorEnabled.Value;
+        if (job.PrinterSettings.CanDuplex && state.isDuplexEnabled.HasValue)
+        {
+            job.PrinterSettings.Duplex = !state.isDuplexEnabled.Value ? Duplex.Simplex
+                : state.isDuplexShortEdge == true ? Duplex.Horizontal : Duplex.Vertical;
+        }
+        if (state.dpi == null || state.dpi.horizontal_dpi <= 0 || state.dpi.vertical_dpi <= 0) return;
+        foreach (PrinterResolution resolution in job.PrinterSettings.PrinterResolutions)
+        {
+            if (resolution.X != state.dpi.horizontal_dpi || resolution.Y != state.dpi.vertical_dpi) continue;
+            job.DefaultPageSettings.PrinterResolution = resolution;
+            return;
+        }
+    }
+
+    public static ChromePrintPreferences Read(string selectedProfile, bool listProfiles, out List<ChromePrintPreferences> profiles)
+    {
+        profiles = new List<ChromePrintPreferences>();
         try
         {
             string directory = GetChromeDataDirectory();
             if (directory == null || !Directory.Exists(directory)) return null;
 
-            string preferences = null;
-            foreach (string profile in Directory.EnumerateDirectories(directory))
-            {
-                string folder = Path.GetFileName(profile);
-                if (folder == "System Profile" || folder == "Guest Profile") continue;
-                string candidate = Path.Combine(profile, "Preferences");
-                if (!File.Exists(candidate)) continue;
-                // Native Messaging does not identify a browser profile.
-                if (preferences != null) return null;
-                preferences = candidate;
-            }
-            if (preferences == null || new FileInfo(preferences).Length > 16 * 1024 * 1024) return null;
-
             var json = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
-            string text;
-            using (var file = new FileStream(preferences, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-            using (var reader = new StreamReader(file))
+            var localState = ReadJson<LocalState>(Path.Combine(directory, "Local State"), json);
+            var index = localState == null ? null : localState.profile;
+            string activeProfile = index == null || String.IsNullOrWhiteSpace(index.last_used) ? "Default" : index.last_used;
+            if (String.IsNullOrEmpty(selectedProfile)) selectedProfile = activeProfile;
+            ChromePrintPreferences current = null;
+            foreach (string folder in Directory.EnumerateDirectories(directory))
             {
-                text = reader.ReadToEnd();
+                string id = Path.GetFileName(folder);
+                if (id == "Guest Profile" || id == "System Profile") continue;
+                bool selected = String.Equals(id, selectedProfile, StringComparison.OrdinalIgnoreCase);
+                if (!selected && !listProfiles) continue;
+                ProfileInfo info;
+                string name = index != null && index.info_cache != null && index.info_cache.TryGetValue(id, out info)
+                    && info != null && !String.IsNullOrWhiteSpace(info.name) ? info.name : id;
+                var settings = ReadProfile(id, name, folder, json);
+                if (settings == null) continue;
+                if (listProfiles) profiles.Add(settings);
+                if (selected) current = settings;
             }
-            var prefs = json.Deserialize<ProfilePreferences>(text);
-            string saved = prefs == null || prefs.printing == null || prefs.printing.print_preview_sticky_settings == null
-                ? null : prefs.printing.print_preview_sticky_settings.appState;
-            if (String.IsNullOrEmpty(saved)) return null;
-            var state = json.Deserialize<AppState>(saved);
-            if (state == null || state.version != 2 || state.recentDestinations == null
-                || state.recentDestinations.Length == 0 || state.recentDestinations[0] == null
-                || String.IsNullOrWhiteSpace(state.recentDestinations[0].id))
-                return null;
-            return new ChromePrintPreferences(state);
+            profiles.Sort((a, b) => StringComparer.CurrentCultureIgnoreCase.Compare(a.ProfileName, b.ProfileName));
+            return current;
         }
         catch (Exception error)
         {
             if (!(error is IOException || error is UnauthorizedAccessException || error is ManagementException
-                || error is InvalidOperationException || error is ArgumentException || error is COMException))
-                throw;
+                || error is COMException)) throw;
+            return null;
+        }
+    }
+
+    private static ChromePrintPreferences ReadProfile(string id, string name, string folder, JavaScriptSerializer json)
+    {
+        try
+        {
+            var prefs = ReadJson<ProfilePreferences>(Path.Combine(folder, "Preferences"), json);
+            var sticky = prefs == null || prefs.printing == null ? null : prefs.printing.print_preview_sticky_settings;
+            if (sticky == null || String.IsNullOrEmpty(sticky.appState)) return null;
+            var state = json.Deserialize<AppState>(sticky.appState);
+            if (state == null || state.version != 2 || state.recentDestinations == null
+                || state.recentDestinations.Length == 0 || state.recentDestinations[0] == null
+                || String.IsNullOrWhiteSpace(state.recentDestinations[0].id))
+                return null;
+            return new ChromePrintPreferences(id, name, state);
+        }
+        catch (Exception error)
+        {
+            if (!(error is InvalidOperationException || error is ArgumentException)) throw;
+            return null;
+        }
+    }
+
+    private static T ReadJson<T>(string path, JavaScriptSerializer json) where T : class
+    {
+        try
+        {
+            if (!File.Exists(path) || new FileInfo(path).Length > json.MaxJsonLength) return null;
+            using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            using (var reader = new StreamReader(file))
+                return json.Deserialize<T>(reader.ReadToEnd());
+        }
+        catch (Exception error)
+        {
+            if (!(error is IOException || error is UnauthorizedAccessException || error is InvalidOperationException
+                || error is ArgumentException)) throw;
             return null;
         }
     }
