@@ -64,9 +64,3 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\windows\Build-Setup.ps
 ```
 
 Файл `QRAutoPrintPlugin-Setup.exe` появится в папке проекта. При обновлении установщик заменяет файлы распакованного расширения, которые он установил ранее.
-
-Проверки привязки и повторных нажатий запускаются командой ниже в Node.js 24. Тест использует отдельный профиль Chrome, синтетические страницы и заглушку службы печати. Если Chrome установлен в другой папке, укажите путь к нему в переменной `QR_AUTOPRINT_CHROME`.
-
-```powershell
-node .\tests\print-routing.mjs
-```
