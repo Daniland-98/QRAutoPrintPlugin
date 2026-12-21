@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Печать этикеток Ozon</title>
+  <link rel="stylesheet" href="popup.css">
+  <script src="popup.js" defer></script>
+</head>
+<body>
+  <h1>Печать этикеток Ozon</h1>
+  <label><input id="enabled" type="checkbox" disabled> Включить обработку кнопки «Этикетка»</label>
+  <div class="field">
+    <label for="mode">Режим</label>
+    <select id="mode" disabled>
+      <option value="windows">Автопечать без диалога</option>
+      <option value="chrome">Открывать PDF в Chrome</option>
+    </select>
+  </div>
+  <div id="printer-field" class="field">
+    <label for="printer">Принтер</label>
+    <select id="printer" disabled>
+      <option value="">Загружаем принтеры…</option>
+    </select>
+  </div>
+  <p id="status" role="status">Проверяем подключение…</p>
+  <p id="last-job" role="status" hidden></p>
+  <button id="refresh" type="button">Обновить список</button>
+  <button id="file-settings" type="button" hidden>Открыть настройки расширения</button>
+</body>
+</html>

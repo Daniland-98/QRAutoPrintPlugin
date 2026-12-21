@@ -1,0 +1,33 @@
+{
+  "manifest_version": 3,
+  "name": "Ozon — печать этикеток",
+  "version": "1.2.2",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAz+QpbTKEYHwM3iJnFq/SiNEV8yo+iqAAfXF03DEcRupL03UsA6M9c91ovuiCI0wEtn3FpEmO+Rm7vLMxbXstvkkwbbRSNtFbzToAx4PNTuLTUrwAh4eMvtFlxxvcsnsC44dbU+/8CIAAl04veI6A96aQNyoG4ghpF550A/c5wfqLiRbdrnMWA6niWr7dmovaEEYOxJ2sOVEfEtoc7U3mw5auihlhJrID9TJE43TjuCo3Cv2EZGqvtmrnorpJpeE2R/K3lfG0LWzGcOQa7W6bVPlwxtsG3Aml/EmGIoQxvgsrwCXBc5mV2+SKku72Whw9IYIO6SCphEs8yUenXVI/9wIDAQAB",
+  "description": "Печатает этикетки FBS 58 × 40 мм по кнопке «Этикетка» в Ozon Seller.",
+  "minimum_chrome_version": "120",
+  "icons": {
+    "16": "icons/qr-16.png",
+    "32": "icons/qr-32.png",
+    "48": "icons/qr-48.png",
+    "128": "icons/qr-128.png"
+  },
+  "permissions": ["downloads", "nativeMessaging", "storage", "alarms", "scripting"],
+  "host_permissions": ["https://seller.ozon.ru/*"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    {
+      "matches": ["https://seller.ozon.ru/*"],
+      "js": ["content.js"],
+      "run_at": "document_start"
+    }
+  ],
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Печать этикеток Ozon",
+    "default_icon": {
+      "16": "icons/qr-16.png",
+      "24": "icons/qr-24.png",
+      "32": "icons/qr-32.png"
+    }
+  }
+}
