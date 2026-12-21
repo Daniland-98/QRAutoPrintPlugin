@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Ozon и WB — печать этикеток",
-  "version": "1.6.2",
+  "version": "1.6.5",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAz+QpbTKEYHwM3iJnFq/SiNEV8yo+iqAAfXF03DEcRupL03UsA6M9c91ovuiCI0wEtn3FpEmO+Rm7vLMxbXstvkkwbbRSNtFbzToAx4PNTuLTUrwAh4eMvtFlxxvcsnsC44dbU+/8CIAAl04veI6A96aQNyoG4ghpF550A/c5wfqLiRbdrnMWA6niWr7dmovaEEYOxJ2sOVEfEtoc7U3mw5auihlhJrID9TJE43TjuCo3Cv2EZGqvtmrnorpJpeE2R/K3lfG0LWzGcOQa7W6bVPlwxtsG3Aml/EmGIoQxvgsrwCXBc5mV2+SKku72Whw9IYIO6SCphEs8yUenXVI/9wIDAQAB",
   "description": "Печатает этикетки и стикеры FBS по штатным кнопкам в Ozon Seller и WB Partners.",
   "minimum_chrome_version": "120",
@@ -24,6 +24,12 @@
     {
       "matches": ["https://seller.ozon.ru/*"],
       "js": ["content-status.js", "pdf-blob.js", "content.js"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://seller.wildberries.ru/*"],
+      "js": ["wb-preview.js"],
+      "world": "MAIN",
       "run_at": "document_start"
     },
     {

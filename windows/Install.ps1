@@ -6,7 +6,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$setup = Join-Path (Split-Path -Parent $PSScriptRoot) 'OzonLabelAutoPrint-Setup.exe'
+$setup = Join-Path (Split-Path -Parent $PSScriptRoot) 'QRAutoPrintPlugin-Setup.exe'
 if (-not (Test-Path -LiteralPath $setup)) {
     & (Join-Path $PSScriptRoot 'Build-Setup.ps1')
 }
@@ -16,7 +16,7 @@ if ($Uninstall) { $setupArguments += '--uninstall' }
 if ($Printer) { $setupArguments += @('--printer', $Printer) }
 if ($Paper) { $setupArguments += @('--paper', $Paper) }
 & $setup @setupArguments | Out-Null
-if ($LASTEXITCODE -ne 0) { throw 'OzonLabelAutoPrint-Setup.exe failed.' }
+if ($LASTEXITCODE -ne 0) { throw "$(Split-Path -Leaf $setup) failed." }
 if ($Uninstall) {
     Write-Output 'Windows print host removed.'
 } else {

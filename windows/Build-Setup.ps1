@@ -35,7 +35,7 @@ try {
     $zip = Join-Path $temp 'extension.zip'
     [IO.Compression.ZipFile]::CreateFromDirectory((Join-Path $project 'extension'), $zip)
 
-    $setup = Join-Path $project 'OzonLabelAutoPrint-Setup.exe'
+    $setup = Join-Path $project 'QRAutoPrintPlugin-Setup.exe'
     & $compiler /nologo /target:winexe /optimize+ /codepage:65001 "/out:$setup" /r:System.Windows.Forms.dll /r:System.IO.Compression.dll /r:System.Web.Extensions.dll "/resource:$hostExe,PrintHost.exe" "/resource:$zip,extension.zip" (Join-Path $PSScriptRoot 'Setup.cs')
     if ($LASTEXITCODE -ne 0) { throw 'The setup executable could not be built.' }
     Write-Output $setup

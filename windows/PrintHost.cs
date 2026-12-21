@@ -11,7 +11,6 @@ using System.Threading;
 using System.Web.Script.Serialization;
 using Windows.Data.Pdf;
 using Windows.Foundation;
-using Windows.Storage;
 using Windows.Storage.Streams;
 
 internal static class PrintHost
@@ -19,7 +18,6 @@ internal static class PrintHost
     private const int MaxMessageBytes = 3 * 1024 * 1024;
     private const int MaxInMemoryPdfBytes = 2 * 1024 * 1024;
     private const long MaxPdfBytes = 20 * 1024 * 1024;
-    private const uint MaxPages = 20;
     private const double WidthMm = 58;
     private const double HeightMm = 40;
     private const double MmPerInch = 25.4;
@@ -276,10 +274,9 @@ internal static class PrintHost
             if (wbOrder && (request.automaticStickerSize || String.IsNullOrEmpty(stickerSize)))
                 stickerSize = IsLabelPaper(job.DefaultPageSettings.PaperSize) ? "58x40" : "40x30";
             byte[] stickerPng = null;
-            var labels = wbOrder ? ReadWbOrder(request.orderId, stickerSize, out stickerPng)
+            using (var label = wbOrder ? ReadWbOrder(request.orderId, stickerSize, out stickerPng)
                 : wbPreview || ozonPdf ? ReadPdfContent(request.pdf, dpiX, dpiY, wbPreview)
-                : ReadPdf(request.filename, dpiX, dpiY);
-            try
+                : ReadPdf(request.filename, dpiX, dpiY))
             {
                 if (chrome == null && wbPreview && IsWbLabelPaper(job.DefaultPageSettings.PaperSize))
                 {
@@ -289,15 +286,11 @@ internal static class PrintHost
                 }
                 else if (chrome == null && wb)
                 {
-                    labelStock = ConfigureWbPaper(job, labels[0]);
+                    labelStock = ConfigureWbPaper(job, label);
                     scale = ChromePrintPreferences.Scaling.ActualSize;
                     scalePercent = 100;
                 }
-                Print(job, labels, labelStock, scale, scalePercent);
-            }
-            finally
-            {
-                foreach (var label in labels) label.Dispose();
+                Print(job, label, labelStock, scale, scalePercent);
             }
             // Leave room for reply metadata within Chrome's 1 MiB native messaging limit.
             const int MaxReplyPngBytes = (1024 * 1024 - 4096) / 4 * 3;
@@ -395,7 +388,7 @@ internal static class PrintHost
         return match != null;
     }
 
-    private static List<Label> ReadPdfContent(string encoded, int dpiX, int dpiY, bool wb)
+    private static Label ReadPdfContent(string encoded, int dpiX, int dpiY, bool wb)
     {
         if (String.IsNullOrEmpty(encoded) || encoded.Length > ((MaxInMemoryPdfBytes + 2) / 3) * 4)
             throw new InvalidDataException("Служба не получила PDF этикетки допустимого размера.");
@@ -411,6 +404,11 @@ internal static class PrintHost
         if (bytes.Length < 5 || bytes.Length > MaxInMemoryPdfBytes || Encoding.ASCII.GetString(bytes, 0, 5) != "%PDF-")
             throw new InvalidDataException("Полученные данные не похожи на PDF этикетки.");
 
+        return ReadPdfBytes(bytes, dpiX, dpiY, wb);
+    }
+
+    private static Label ReadPdfBytes(byte[] bytes, int dpiX, int dpiY, bool wb)
+    {
         using (var buffer = new InMemoryRandomAccessStream())
         {
             using (var writer = new DataWriter(buffer))
@@ -421,20 +419,18 @@ internal static class PrintHost
             }
             buffer.Seek(0);
             var pdf = GetResult(PdfDocument.LoadFromStreamAsync(buffer));
-            return ReadLabels(pdf, dpiX, dpiY, wb);
+            return ReadLabel(pdf, dpiX, dpiY, wb);
         }
     }
 
-    private static List<Label> ReadWbOrder(string orderId, string size, out byte[] stickerPng)
+    private static Label ReadWbOrder(string orderId, string size, out byte[] stickerPng)
     {
         int width, height;
         Bitmap sticker = WbApi.FetchSticker(orderId, size, out width, out height, out stickerPng);
-        return new List<Label> {
-            new Label { Image = sticker, Width = (float)(width * 100 / MmPerInch), Height = (float)(height * 100 / MmPerInch) }
-        };
+        return new Label { Image = sticker, Width = (float)(width * 100 / MmPerInch), Height = (float)(height * 100 / MmPerInch) };
     }
 
-    private static List<Label> ReadPdf(string filename, int dpiX, int dpiY)
+    private static Label ReadPdf(string filename, int dpiX, int dpiY)
     {
         if (String.IsNullOrWhiteSpace(filename) || filename.Length < 4
             || !Char.IsLetter(filename[0]) || filename[1] != ':' || filename[2] != '\\')
@@ -443,43 +439,29 @@ internal static class PrintHost
         }
 
         using (var file = File.OpenRead(filename))
+        using (var reader = new BinaryReader(file))
         {
-            var header = new byte[5];
-            if (file.Length > MaxPdfBytes || file.Read(header, 0, header.Length) != header.Length
-                || Encoding.ASCII.GetString(header) != "%PDF-")
+            if (file.Length < 5 || file.Length > MaxPdfBytes)
+                throw new InvalidDataException("Скачанный PDF превышает допустимый размер или пуст.");
+            int length = (int)file.Length;
+            var bytes = reader.ReadBytes(length);
+            if (bytes.Length != length || Encoding.ASCII.GetString(bytes, 0, 5) != "%PDF-")
             {
                 throw new InvalidDataException("Загрузка не похожа на PDF этикетки Ozon.");
             }
+            return ReadPdfBytes(bytes, dpiX, dpiY, false);
         }
-
-        var storage = GetResult(StorageFile.GetFileFromPathAsync(filename));
-        var pdf = GetResult(PdfDocument.LoadFromFileAsync(storage));
-        return ReadLabels(pdf, dpiX, dpiY, false);
     }
 
-    private static List<Label> ReadLabels(PdfDocument pdf, int dpiX, int dpiY, bool wb)
+    private static Label ReadLabel(PdfDocument pdf, int dpiX, int dpiY, bool wb)
     {
-        if (wb && pdf.PageCount != 1)
-            throw new InvalidDataException("Для автопечати WB нужен PDF с одним стикером.");
-        if (pdf.PageCount == 0 || pdf.PageCount > MaxPages)
-            throw new InvalidDataException("В PDF должно быть от 1 до 20 страниц этикеток.");
-
-        var labels = new List<Label>();
-        try
+        if (pdf.PageCount != 1)
+            throw new InvalidDataException(wb
+                ? "Для автопечати WB нужен PDF с одним стикером."
+                : "Для автопечати Ozon нужен PDF с одной этикеткой.");
+        using (var page = pdf.GetPage(0))
         {
-            for (uint index = 0; index < pdf.PageCount; index++)
-            {
-                using (var page = pdf.GetPage(index))
-                {
-                    labels.Add(RenderLabel(page, dpiX, dpiY, wb));
-                }
-            }
-            return labels;
-        }
-        catch
-        {
-            foreach (var label in labels) label.Dispose();
-            throw;
+            return RenderLabel(page, dpiX, dpiY, wb);
         }
     }
 
@@ -547,13 +529,11 @@ internal static class PrintHost
         }
     }
 
-    private static void Print(PrintDocument job, List<Label> labels, bool labelStock,
+    private static void Print(PrintDocument job, Label label, bool labelStock,
         ChromePrintPreferences.Scaling scale, int scalePercent)
     {
-        int index = 0;
         job.PrintPage += (sender, page) =>
         {
-            var label = labels[index++];
             // Graphics is in hundredths of an inch, relative to the printable area.
             RectangleF bounds = page.PageBounds;
             bool fit = scale == ChromePrintPreferences.Scaling.PrintableArea || scale == ChromePrintPreferences.Scaling.Paper;
@@ -568,7 +548,6 @@ internal static class PrintHost
             page.Graphics.PixelOffsetMode = PixelOffsetMode.Half;
             page.Graphics.DrawImage(label.Image, new RectangleF(left, top, width, height),
                 new RectangleF(0, 0, label.Image.Width, label.Image.Height), GraphicsUnit.Pixel);
-            page.HasMorePages = index < labels.Count;
         };
         job.Print();
     }
@@ -577,22 +556,18 @@ internal static class PrintHost
     {
         try
         {
-            var labels = ReadPdf(Path.GetFullPath(filename), 203, 203);
-            foreach (var label in labels)
+            using (var label = ReadPdf(Path.GetFullPath(filename), 203, 203))
             {
-                using (label)
-                {
-                    Console.WriteLine("{0} x {1} mm, {2} x {3} px",
-                        Math.Round(label.Width * MmPerInch / 100, 2),
-                        Math.Round(label.Height * MmPerInch / 100, 2),
-                        label.Image.Width, label.Image.Height);
-                }
+                Console.WriteLine("{0} x {1} mm, {2} x {3} px",
+                    Math.Round(label.Width * MmPerInch / 100, 2),
+                    Math.Round(label.Height * MmPerInch / 100, 2),
+                    label.Image.Width, label.Image.Height);
             }
             return 0;
         }
         catch (Exception error)
         {
-            Console.Error.WriteLine(error);
+            Console.Error.WriteLine(error is InvalidDataException ? error.Message : error.GetType().Name);
             return 1;
         }
     }

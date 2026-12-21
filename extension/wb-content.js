@@ -3,7 +3,7 @@
   if (!runtime?.id || globalThis.wbLabelRuntime === runtime) return;
   globalThis.wbLabelRuntime = runtime;
 
-  const orderAttr = '[data-assembly-order-id], [data-order-id]';
+  const orderAttr = '[data-assembly-order-id]';
   const orderPattern = /^[1-9]\d{0,18}$/;
   const wbRow = '[data-testid="Table-row-view"]';
   const wbIdCell = ':scope > :is([data-testid="Cell--id"], [class*="Table-cell--id__"])';
@@ -11,16 +11,20 @@
   const wbDropdown = '[class^="Custom-dropdown-slot__"], [class*=" Custom-dropdown-slot__"]';
   const orderRow = `${wbRow}, tr, [role="row"], ${orderAttr}`;
   let directMode = false;
+  let autoPrint = false;
   let printOnRowMenu = false;
   let openedMenu;
-  let waitingUntil = 0;
+  let previewClick;
+  let modeRequest = 0;
 
   async function readMode() {
+    const request = ++modeRequest;
     const settings = await chrome.storage.local.get({
       enabled: true, mode: 'windows', wbSource: 'preview', wbTokenAvailable: false, wbPrintOnRowMenu: false
-    });
-    directMode = settings.enabled && settings.mode === 'windows'
-      && settings.wbSource === 'api' && settings.wbTokenAvailable;
+    }).catch(() => ({}));
+    if (request !== modeRequest) return;
+    autoPrint = settings.enabled && settings.mode === 'windows';
+    directMode = autoPrint && settings.wbSource === 'api' && settings.wbTokenAvailable;
     printOnRowMenu = settings.wbPrintOnRowMenu === true;
   }
 
@@ -42,10 +46,9 @@
       }
     }
     for (const element of [row, ...row.querySelectorAll(orderAttr)]) {
-      for (const name of ['data-assembly-order-id', 'data-order-id']) {
-        const value = element.getAttribute(name);
-        if (orderPattern.test(value || '')) ids.add(value);
-      }
+      if (element !== row && element.parentElement.closest(orderRow) !== row) continue;
+      const value = element.getAttribute('data-assembly-order-id');
+      if (orderPattern.test(value || '')) ids.add(value);
     }
     for (const match of row.innerText.matchAll(/(?:ID\s+сборочного задания|номер\s+сборочного задания|сборочное задание(?=\s*[:№]))\s*[:№]?\s*([1-9]\d{0,18})(?!\d)/giu)) {
       ids.add(match[1]);
@@ -100,6 +103,11 @@
     const time = Date.now();
     const item = getStickerMenuItem(event.target);
     const print = !!item;
+    if (print && autoPrint && event.detail > 1) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
     const rowMenu = !print && directMode && printOnRowMenu ? event.target.closest(wbTrigger) : null;
     const fromRowMenu = !!rowMenu && !rowMenu.matches(':disabled, [aria-disabled="true"]');
     const orderId = fromRowMenu ? getOrderId(rowMenu.closest(wbRow))
@@ -108,11 +116,16 @@
       event.preventDefault();
       event.stopImmediatePropagation();
       if (event.detail > 1) return;
-      const trigger = openedMenu?.trigger;
+      const trigger = openedMenu?.id === orderId ? openedMenu.trigger : null;
       openedMenu = null;
       if (item?.isConnected && trigger?.matches(wbTrigger) && trigger.closest(wbRow)) trigger.click();
       try {
-        await chrome.runtime.sendMessage({ type: 'wb-api-click', time, orderId, fromRowMenu });
+        const response = await chrome.runtime.sendMessage({
+          type: 'wb-api-click', clickId: crypto.randomUUID(), time, orderId, fromRowMenu
+        });
+        if (!response?.ok) {
+          globalThis.labelStatus.show('Настройки печати WB изменились. Повторите нажатие или откройте предпросмотр.', true);
+        }
       } catch (error) {
         if (/context invalidated/i.test(error?.message || '')) {
           document.removeEventListener('click', onClick, true);
@@ -130,19 +143,32 @@
       const id = getOrderId(row);
       if (id) openedMenu = { trigger, row, id, previousMenus: trigger.matches(wbTrigger) ? getWbStickerMenus() : [] };
     }
-    if (!print && time > waitingUntil) return;
-    waitingUntil = print ? time + 15000 : 0;
-    try {
-      await chrome.runtime.sendMessage({ type: print ? 'wb-label-click' : 'wb-cancel', time, apiFallback: print && directMode });
-    } catch (error) {
-      if (/context invalidated/i.test(error?.message || '')) document.removeEventListener('click', onClick, true);
-    }
+    if (!print || !autoPrint) return;
+    const click = { time, timeStamp: event.timeStamp, apiFallback: directMode, previews: [] };
+    previewClick = click;
+    setTimeout(() => {
+      if (previewClick === click) previewClick = undefined;
+      if (click.previews.length !== 1) return;
+      void chrome.runtime.sendMessage({
+        type: 'wb-label-click', time, apiFallback: click.apiFallback, previewKey: click.previews[0]
+      }).catch(() => {});
+    }, 0);
   }
 
-  void readMode().catch(() => {});
+  window.addEventListener('qr-autoprint:wb-preview', (event) => {
+    if (!previewClick || event.target !== window || !event.cancelable ||
+        typeof event.detail !== 'string' || event.detail.length > 512) return;
+    let data;
+    try { data = JSON.parse(event.detail); } catch { return; }
+    if (data?.timeStamp !== previewClick.timeStamp || typeof data.key !== 'string') return;
+    event.preventDefault();
+    previewClick.previews.push(data.key);
+  });
+
+  void readMode();
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === 'local' && ['enabled', 'mode', 'wbSource', 'wbTokenAvailable', 'wbPrintOnRowMenu'].some((key) => key in changes)) {
-      void readMode().catch(() => { directMode = false; });
+      void readMode();
     }
   });
   document.addEventListener('click', onClick, { capture: true });

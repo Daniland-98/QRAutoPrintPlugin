@@ -5,12 +5,19 @@
 
   const pendingLabels = new Map();
   const downloadOnRetry = new Set();
-  let printInMemory = false;
+  let mode;
+  let settingsVersion = 0;
 
   async function readMode() {
-    const { enabled, mode } = await chrome.storage.local.get({ enabled: true, mode: 'windows' });
-    printInMemory = enabled && mode === 'windows';
-    if (!printInMemory) pendingLabels.clear();
+    const version = ++settingsVersion;
+    const settings = await chrome.storage.local.get({ enabled: true, mode: 'windows' }).catch(() => ({}));
+    if (version !== settingsVersion) return;
+    const nextMode = settings.enabled ? settings.mode : undefined;
+    if (mode !== nextMode) {
+      pendingLabels.clear();
+      downloadOnRetry.clear();
+    }
+    mode = nextMode;
   }
 
   function getPostingNumber(row) {
@@ -22,7 +29,7 @@
   }
 
   async function onLabelClick(event) {
-    if (!event.isTrusted || event.detail > 1 || !(event.target instanceof Element)) return;
+    if (!chrome.runtime?.id || !mode || !event.isTrusted || !(event.target instanceof Element)) return;
     const button = event.target.closest('button');
     if (!button || button.disabled || button.getAttribute('aria-disabled') === 'true') return;
     if (!button.closest('td[data-widget^="fbs-table-column-actions-"]')) return;
@@ -32,11 +39,19 @@
 
     const time = Date.now();
     const postingNumber = getPostingNumber(button.closest('tr'));
+    if (event.detail > 1) {
+      if (postingNumber && pendingLabels.has(postingNumber)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+      return;
+    }
     const clickId = crypto.randomUUID();
     try {
       const recorded = chrome.runtime.sendMessage({ type: 'label-click', time, postingNumber, clickId });
-      if (printInMemory && postingNumber && !downloadOnRetry.delete(postingNumber)) {
-        const click = { clickId, recorded, time };
+      if (postingNumber) {
+        const download = mode === 'chrome' || downloadOnRetry.delete(postingNumber);
+        const click = { clickId, recorded, time, download };
         pendingLabels.set(postingNumber, click);
         setTimeout(() => {
           if (pendingLabels.get(postingNumber) === click) pendingLabels.delete(postingNumber);
@@ -75,7 +90,7 @@
   }
 
   function onPdfOffered(event) {
-    if (!printInMemory || !chrome.runtime?.id || !event.cancelable || event.target !== window ||
+    if (!mode || !chrome.runtime?.id || !event.cancelable || event.target !== window ||
         typeof event.detail !== 'string' || event.detail.length > 512) return;
     let data;
     try { data = JSON.parse(event.detail); } catch { return; }
@@ -84,16 +99,26 @@
     const postingNumber = /^posting-label-(\d{5,20}-\d{1,20}-\d{1,20})\.pdf$/i.exec(data.filename)?.[1];
     const click = pendingLabels.get(postingNumber);
     if (!click || Date.now() - click.time > 60_000) return;
-    event.preventDefault();
+    if (!click.download) event.preventDefault();
     if (click.claimed) return;
     click.claimed = true;
+    if (click.download) {
+      void click.recorded.then((response) => {
+        if (response?.ok && pendingLabels.get(postingNumber) === click) {
+          return chrome.runtime.sendMessage({
+            type: 'ozon-label-download', clickId: click.clickId, filename: data.filename, url: data.url
+          });
+        }
+      }).catch(() => {});
+      return;
+    }
     void submitPdf(click, postingNumber, data.filename, data.url);
   }
 
-  void readMode().catch(() => {});
+  void readMode();
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === 'local' && ('enabled' in changes || 'mode' in changes)) {
-      void readMode().catch(() => { printInMemory = false; });
+      void readMode();
     }
   });
   window.addEventListener('qr-autoprint:ozon-pdf', onPdfOffered);

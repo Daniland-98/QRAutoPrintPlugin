@@ -1,15 +1,60 @@
+:root {
+  color-scheme: light;
+  --page-bg: #f7f9fc;
+  --text: #17243b;
+  --muted: #475569;
+  --surface: #fff;
+  --border: #bacbe3;
+  --accent: #2154a4;
+  --link: #17438b;
+  --switch-off: #64748b;
+  --switch-on: #2154a4;
+  --info-bg: #e8f0fc;
+  --error-bg: #f9eaea;
+  --error-text: #842626;
+  --success-bg: #e8f4eb;
+  --success-text: #174e34;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --page-bg: #141a24;
+  --text: #e7eef9;
+  --muted: #aab8cd;
+  --surface: #202b3b;
+  --border: #61728b;
+  --accent: #91bbff;
+  --link: #afd0ff;
+  --switch-off: #566984;
+  --switch-on: #3168bb;
+  --info-bg: #243856;
+  --error-bg: #482830;
+  --error-text: #ffc0c4;
+  --success-bg: #203d34;
+  --success-text: #a9e3ca;
+}
+
 body {
   box-sizing: border-box;
   width: 338px;
+  max-width: 100%;
   padding: 16px;
   margin: 0;
-  color: #17243b;
-  background: #f7f9fc;
+  color: var(--text);
+  background: var(--page-bg);
   font: 14px/1.45 system-ui, sans-serif;
 }
 
+.popup-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
 h1 {
-  margin: 0 0 14px;
+  margin: 0;
   font-size: 17px;
 }
 
@@ -20,11 +65,35 @@ label {
 }
 
 input {
-  accent-color: #2154a4;
+  accent-color: var(--accent);
+}
+
+#theme-toggle {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  font: 18px/1 "Segoe UI Symbol", system-ui, sans-serif;
+}
+
+#theme-toggle:enabled:hover {
+  background: var(--info-bg);
+}
+
+#theme-toggle:disabled {
+  cursor: default;
+}
+
+.print-switch input:focus-visible,
+#status:focus-visible,
+:is(button, select, summary, a):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .print-switch {
   min-height: 28px;
+  gap: 6px;
 }
 
 .print-switch input {
@@ -39,7 +108,7 @@ input {
   margin: 0;
   border: 1px solid transparent;
   border-radius: 12px;
-  background: #64748b;
+  background: var(--switch-off);
 }
 
 .print-switch input::before {
@@ -51,16 +120,11 @@ input {
 }
 
 .print-switch input:checked {
-  background: #2154a4;
+  background: var(--switch-on);
 }
 
 .print-switch input:checked::before {
   justify-self: end;
-}
-
-.print-switch input:focus-visible {
-  outline: 2px solid #2154a4;
-  outline-offset: 2px;
 }
 
 .print-switch:has(input:enabled) {
@@ -72,16 +136,15 @@ input {
 }
 
 .print-switch-off, .print-switch-on {
-  margin-left: auto;
   font-weight: 600;
 }
 
 .print-switch-off {
-  color: #475569;
+  color: var(--muted);
 }
 
 .print-switch-on {
-  color: #2154a4;
+  color: var(--accent);
 }
 
 .print-switch input:checked ~ .print-switch-off,
@@ -115,8 +178,8 @@ select {
   width: 100%;
   padding: 7px 8px;
   color: inherit;
-  background: white;
-  border: 1px solid #bacbe3;
+  background: var(--surface);
+  border: 1px solid var(--border);
   border-radius: 5px;
   font: inherit;
 }
@@ -124,17 +187,23 @@ select {
 #status, #last-job {
   padding: 9px 10px;
   border-radius: 6px;
-  background: #e8f0fc;
+  background: var(--info-bg);
+}
+
+#status {
+  block-size: 2lh;
+  overflow: auto;
+  overflow-wrap: anywhere;
 }
 
 #status[data-error], #last-job[data-error] {
-  color: #842626;
-  background: #f9eaea;
+  color: var(--error-text);
+  background: var(--error-bg);
 }
 
 #last-job:not([data-error]) {
-  background: #e8f4eb;
-  color: #174e34;
+  background: var(--success-bg);
+  color: var(--success-text);
 }
 
 #ozon-settings, #wb-settings {
@@ -143,7 +212,7 @@ select {
 
 #ozon-settings summary, #wb-settings summary {
   cursor: pointer;
-  color: #17438b;
+  color: var(--link);
 }
 
 #wb-status {
@@ -154,14 +223,14 @@ select {
 .wb-help {
   display: inline-block;
   margin-left: 8px;
-  color: #17438b;
+  color: var(--link);
 }
 
 button {
   padding: 6px 10px;
-  color: #17438b;
-  background: white;
-  border: 1px solid #bacbe3;
+  color: var(--link);
+  background: var(--surface);
+  border: 1px solid var(--border);
   border-radius: 5px;
   cursor: pointer;
   font: inherit;

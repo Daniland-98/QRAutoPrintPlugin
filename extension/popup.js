@@ -1,4 +1,11 @@
 const toggle = document.querySelector('#enabled');
+const themeToggle = document.querySelector('#theme-toggle');
+const chromeDarkMode = matchMedia('(prefers-color-scheme: dark)');
+const popupThemes = {
+  auto: { label: 'Авто', icon: '◐', next: 'light' },
+  light: { label: 'Светлая', icon: '☀', next: 'dark' },
+  dark: { label: 'Тёмная', icon: '☾', next: 'auto' }
+};
 const modeSelect = document.querySelector('#mode');
 const printerField = document.querySelector('#printer-field');
 const printerSelect = document.querySelector('#printer');
@@ -16,6 +23,23 @@ const wbSizeField = document.querySelector('#wb-size-field');
 const wbStatus = document.querySelector('#wb-status');
 const wbToken = document.querySelector('#wb-token');
 let statusRequest = 0;
+let popupTheme = 'auto';
+let themeSaveRequest = 0;
+
+function renderPopupTheme() {
+  const { label, icon, next } = popupThemes[popupTheme];
+  const description = `Тема «${label}». Выбрать «${popupThemes[next].label}».`;
+  themeToggle.textContent = icon;
+  themeToggle.title = description;
+  themeToggle.setAttribute('aria-label', description);
+  const dark = popupTheme === 'dark' || (popupTheme === 'auto' && chromeDarkMode.matches);
+  document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+}
+
+function selectPopupTheme(theme) {
+  popupTheme = Object.hasOwn(popupThemes, theme) ? theme : 'auto';
+  renderPopupTheme();
+}
 
 function showStatus(text, failed = false) {
   status.textContent = text;
@@ -114,9 +138,25 @@ async function refreshStatus() {
   }
 }
 
-chrome.storage.local.get({ enabled: true, mode: 'windows', saveOzonLabel: false, saveWbLabel: false }).then((settings) => {
+renderPopupTheme();
+chromeDarkMode.addEventListener('change', renderPopupTheme);
+themeToggle.addEventListener('click', async () => {
+  const request = ++themeSaveRequest;
+  const next = popupThemes[popupTheme].next;
+  selectPopupTheme(next);
+  try {
+    await chrome.storage.local.set({ popupTheme: next });
+  } catch {
+    const saved = await chrome.storage.local.get('popupTheme').catch(() => ({}));
+    if (request === themeSaveRequest) selectPopupTheme(saved.popupTheme);
+  }
+});
+
+chrome.storage.local.get({ enabled: true, mode: 'windows', saveOzonLabel: false, saveWbLabel: false, popupTheme: 'auto' }).then((settings) => {
   toggle.checked = settings.enabled;
   toggle.disabled = false;
+  selectPopupTheme(settings.popupTheme);
+  themeToggle.disabled = false;
   modeSelect.value = settings.mode;
   modeSelect.disabled = false;
   saveOzonLabel.checked = settings.saveOzonLabel;
