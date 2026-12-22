@@ -11,21 +11,8 @@ let downloadEvents = Promise.resolve();
 let printQueue = Promise.resolve();
 let printGeneration = 0;
 
-function isSellerUrl(value) {
-  try {
-    return new URL(value).origin === SELLER_ORIGIN;
-  } catch {
-    return false;
-  }
-}
-
 function isOzonBlob(value) {
-  return typeof value === 'string' && value.startsWith('blob:') && isSellerUrl(value);
-}
-
-function getDownloadedPosting(item) {
-  if (item.byExtensionId || ![item.url, item.finalUrl].some(isSellerUrl)) return null;
-  return SINGLE_LABEL_FILENAME.exec(item.filename || '')?.[1] || null;
+  return typeof value === 'string' && value.startsWith(`blob:${SELLER_ORIGIN}/`);
 }
 
 async function sendStatus(click, text, failed = false) {
@@ -35,7 +22,10 @@ async function sendStatus(click, text, failed = false) {
 
 async function callHost(message) {
   try {
-    return await chrome.runtime.sendNativeMessage(HOST_NAME, message);
+    const response = await chrome.runtime.sendNativeMessage(HOST_NAME, message);
+    return response?.error === 'Неизвестная команда службы печати.'
+      ? { ok: false, error: `Нужно обновить службу печати. ${SETUP_MESSAGE}` }
+      : response;
   } catch (error) {
     const missing = /host not found|specified native messaging host was not found/i.test(error.message);
     return {
@@ -73,63 +63,82 @@ async function saveLabelCopy(click, item, response) {
   }
 }
 
+function buildPrintRequest(click, item, saveCopy) {
+  const request = { printer: click.printer, chromeProfile: click.chromeProfile };
+  if (item.orderId) {
+    request.command = 'print-wb-order';
+    request.orderId = item.orderId;
+    request.stickerSize = item.stickerSize || '40x30';
+    request.automaticStickerSize = !item.stickerSize;
+    request.saveWbLabel = saveCopy;
+  } else if (item.ozonPdf || item.pdf) {
+    request.command = item.ozonPdf ? 'print-ozon-pdf' : 'print-wb-pdf';
+    request.pdf = item.ozonPdf || item.pdf;
+  } else {
+    request.command = 'print-configured';
+    request.filename = item.filename;
+  }
+  if (click.chromeProfile) request.command += '-chrome-profile';
+  return request;
+}
+
 function enqueuePrint(click, item) {
   const generation = printGeneration;
   const { preview } = item;
   printQueue = printQueue.then(async () => {
-    const settings = await getPrintSettings({ wbSource: 'preview', wbTokenAvailable: false, wbPrintOnRowMenu: false });
+    const settings = await getPrintSettings();
     const { enabled, saveOzonLabel, saveWbLabel } = settings;
     if (!enabled || generation !== printGeneration) return;
-    if (item.orderId && (settings.wbSource !== 'api' || !settings.wbTokenAvailable ||
-        (item.fromRowMenu && !settings.wbPrintOnRowMenu))) return;
+    if (item.orderId && !canPrintWbOrder(settings, item.fromRowMenu)) return;
     if (preview && wbLivePreviews.get(preview.tabId) !== preview) return;
     await sendStatus(click, 'Отправляем этикетку на печать…');
-    const destination = { printer: click.printer, chromeProfile: click.chromeProfile };
-    const request = { ...destination };
     const saveCopy = item.ozonPdf ? saveOzonLabel : Boolean(item.orderId || item.pdf) && saveWbLabel;
-    if (item.orderId) {
-      request.command = 'print-wb-order';
-      request.orderId = item.orderId;
-      request.stickerSize = item.stickerSize || '40x30';
-      request.automaticStickerSize = !item.stickerSize;
-      request.saveWbLabel = saveCopy;
-    } else if (item.ozonPdf || item.pdf) {
-      request.command = item.ozonPdf ? 'print-ozon-pdf' : 'print-wb-pdf';
-      request.pdf = item.ozonPdf || item.pdf;
-    } else {
-      request.command = 'print-configured';
-      request.filename = item.filename;
-    }
-    if (click.chromeProfile) request.command += '-chrome-profile';
+    const request = buildPrintRequest(click, item, saveCopy);
     if (generation !== printGeneration || (preview && wbLivePreviews.get(preview.tabId) !== preview)) return;
     const response = await callHost(request);
-    const error = response?.error === 'Неизвестная команда службы печати.'
-      ? `Нужно обновить службу печати. ${SETUP_MESSAGE}`
-      : response?.error;
+    if (!response?.ok) {
+      await sendStatus(click, response?.error || 'Печать этикетки не удалась.', true);
+      return;
+    }
     const source = item.orderId ? 'WB (API)' : item.pdf ? 'WB (предпросмотр)' : 'Ozon';
-    const printed = `Этикетка ${source} отправлена на принтер ${response?.printer}.`;
+    const printed = `Этикетка ${source} отправлена на принтер ${response.printer}.`;
     const detail = item.apiFallback ? ' ID сборочного задания в строке не подтверждён.' : '';
-    const saved = response?.ok && saveCopy ? await saveLabelCopy(click, item, response) : '';
-    await sendStatus(click,
-      response?.ok ? printed + detail + saved : error || 'Печать этикетки не удалась.',
-      !response?.ok);
-    if (response?.ok && preview && wbLivePreviews.get(preview.tabId) === preview) {
+    const saved = saveCopy ? await saveLabelCopy(click, item, response) : '';
+    await sendStatus(click, printed + detail + saved);
+    if (preview && wbLivePreviews.get(preview.tabId) === preview) {
       await chrome.tabs.remove(preview.tabId).catch(() => {});
     }
-  }).catch(console.error).finally(() => {
+  }).catch(() => sendStatus(click, 'Не удалось обработать задание печати.', true)).finally(() => {
     if (preview && wbLivePreviews.get(preview.tabId) === preview) wbLivePreviews.delete(preview.tabId);
   });
 }
 
 function handleDownloadEvents(action) {
   const task = downloadEvents.then(action);
-  downloadEvents = task.catch(console.error);
+  downloadEvents = task.catch(() => console.warn('Не удалось обработать событие загрузки этикетки.'));
   return task;
 }
 
-function getPrintSettings(defaults = {}) {
+function getPrintSettings() {
   return chrome.storage.local.get({
-    enabled: true, printer: '', chromeProfile: '', saveOzonLabel: false, saveWbLabel: false, ...defaults
+    enabled: true, printer: '', chromeProfile: '', saveOzonLabel: false, saveWbLabel: false,
+    wbSource: 'preview', wbTokenAvailable: false, wbPrintOnRowMenu: false, wbStickerSize: ''
+  });
+}
+
+async function findDownload(click, seen) {
+  // Only an explicit retry can use a Chrome download. Never scan unrelated files.
+  const items = await chrome.downloads.search({
+    url: click.downloadUrl,
+    startedAfter: new Date(click.time - 1).toISOString(),
+    orderBy: ['startTime'],
+    limit: 0
+  });
+  return items.find((item) => {
+    if (item.byExtensionId || item.url !== click.downloadUrl || seen[item.id] || item.state === 'in_progress') return false;
+    const age = Date.parse(item.startTime) - click.time;
+    return age >= 0 && age <= DOWNLOAD_WINDOW_MS &&
+      SINGLE_LABEL_FILENAME.exec(item.filename || '')?.[1] === click.postingNumber;
   });
 }
 
@@ -138,34 +147,23 @@ async function reconcileDownloads() {
   const { clicks = [], seen = {} } = await chrome.storage.session.get(['clicks', 'seen']);
   if (!clicks.length) return;
 
-  const items = await chrome.downloads.search({
-    startedAfter: new Date(Math.min(...clicks.map((click) => click.time)) - 1).toISOString(),
-    orderBy: ['startTime']
-  });
-  const dispatch = [];
-  for (const item of items) {
-    if (seen[item.id] || item.state === 'in_progress') continue;
-    const postingNumber = getDownloadedPosting(item);
-    if (!postingNumber) continue;
-
-    const start = Date.parse(item.startTime);
-    const clickIndex = clicks.findIndex((click) => (
-      click.downloadUrl === item.url && click.postingNumber === postingNumber &&
-      start >= click.time && start - click.time <= DOWNLOAD_WINDOW_MS
-    ));
-    if (clickIndex < 0) continue;
-
-    const [click] = clicks.splice(clickIndex, 1);
-    seen[item.id] = now;
-    dispatch.push({ click, item });
+  const dispatch = [], expired = [], pending = [];
+  for (const click of clicks) {
+    const item = click.downloadUrl && await findDownload(click, seen);
+    if (item) {
+      seen[item.id] = now;
+      dispatch.push({ click, item });
+    } else if (now - click.time >= DOWNLOAD_WINDOW_MS) {
+      expired.push(click);
+    } else {
+      pending.push(click);
+    }
   }
 
-  const expired = clicks.filter((click) => now - click.time >= DOWNLOAD_WINDOW_MS);
-  const pending = clicks.filter((click) => !expired.includes(click));
   for (const id of Object.keys(seen)) {
     if (now - seen[id] > 2 * DOWNLOAD_WINDOW_MS) delete seen[id];
   }
-  await chrome.storage.session.set({ clicks: pending, seen });
+  if (pending.length !== clicks.length) await chrome.storage.session.set({ clicks: pending, seen });
 
   for (const { click, item } of dispatch) {
     if (item.state === 'complete' && item.exists !== false && /^application\/pdf(?:;|$)/i.test(item.mime || '')) {
@@ -187,16 +185,13 @@ async function reconcileDownloads() {
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (message.type === 'host-status' && sender.url === chrome.runtime.getURL('popup.html')) {
-    getPrintSettings().then(async ({ printer, chromeProfile }) => {
-      const response = await callHost({ command: 'print-settings', printer, chromeProfile });
-      return response?.error === 'Неизвестная команда службы печати.'
-        ? { ok: false, error: `Нужно обновить службу печати. ${SETUP_MESSAGE}` }
-        : response;
-    }).then(respond, () => respond({ ok: false, error: 'Не удалось прочитать настройки печати.' }));
+    getPrintSettings()
+      .then(({ printer, chromeProfile }) => callHost({ command: 'print-settings', printer, chromeProfile }))
+      .then(respond, () => respond({ ok: false, error: 'Не удалось прочитать настройки печати.' }));
     return true;
   }
 
-  if (sender.frameId !== 0 || !sender.tab || !sender.documentId || !isSellerUrl(sender.url)) return;
+  if (sender.frameId !== 0 || !sender.tab || !sender.documentId || !sender.url?.startsWith(`${SELLER_ORIGIN}/`)) return;
   if (message.type === 'ozon-label-cancel' && typeof message.clickId === 'string') {
     handleDownloadEvents(async () => {
       const { clicks = [] } = await chrome.storage.session.get('clicks');
@@ -259,7 +254,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       return { ok: true };
     }
     await chrome.storage.session.set({ clicks: [...clicks, { ...click, printer, chromeProfile }] });
-    await reconcileDownloads();
+    if (!clicks.length) await chrome.alarms.create(EXPIRY_ALARM, { when: click.time + DOWNLOAD_WINDOW_MS });
     return { ok: true };
   }).then(respond, () => {
     void sendStatus(click, 'Расширение не смогло обработать загрузку этикетки.', true);
@@ -284,27 +279,23 @@ chrome.storage.onChanged.addListener((changes, area) => {
   }
 });
 
-async function attachSellerTab(tabId) {
-  const target = { tabId };
-  await chrome.scripting.executeScript({ target, world: 'MAIN', files: ['ozon-download.js'] });
-  await chrome.scripting.executeScript({ target, files: ['content-status.js', 'pdf-blob.js', 'content.js'] });
+// New documents load scripts through the manifest. Only already open tabs need injection.
+async function attachSellerTab(tab) {
+  const pattern = `${new URL(tab.url).origin}/*`;
+  for (const { matches, world, js } of chrome.runtime.getManifest().content_scripts) {
+    if (!matches.includes(pattern)) continue;
+    await chrome.scripting.executeScript({ target: { tabId: tab.id }, world, files: js });
+  }
 }
 
 chrome.runtime.onInstalled.addListener(async ({ reason }) => {
   if (reason !== 'install' && reason !== 'update') return;
   try {
     const tabs = await chrome.tabs.query({ url: [`${SELLER_ORIGIN}/*`, `${WB_ORIGIN}/*`] });
-    await Promise.allSettled(tabs.map((tab) => isWbUrl(tab.url) ? attachWbTab(tab.id) : attachSellerTab(tab.id)));
+    await Promise.allSettled(tabs.map(attachSellerTab));
   } catch (error) {
-    console.warn('Не удалось подключиться к открытым вкладкам Ozon Seller.', error.message);
+    console.warn('Не удалось подключиться к открытым вкладкам кабинетов.', error.message);
   }
-});
-
-chrome.tabs.onActivated.addListener(({ tabId }) => {
-  void chrome.tabs.get(tabId).then((tab) => {
-    if (isSellerUrl(tab.url)) return attachSellerTab(tabId);
-    if (isWbUrl(tab.url)) return attachWbTab(tabId);
-  }).catch(() => {});
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {

@@ -1,5 +1,12 @@
 $ErrorActionPreference = 'Stop'
 $project = Split-Path -Parent $PSScriptRoot
+$extension = Join-Path $project 'extension'
+$manifest = Get-Content -LiteralPath (Join-Path $extension 'manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+$setupSource = Join-Path $PSScriptRoot 'Setup.cs'
+$versionAttribute = 'AssemblyFileVersion("' + $manifest.version + '.0")'
+if (-not (Get-Content -LiteralPath $setupSource -Raw -Encoding UTF8).Contains($versionAttribute)) {
+    throw 'The setup file version must match the extension version.'
+}
 $framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
 $compiler = Join-Path $framework 'csc.exe'
 if (-not (Test-Path -LiteralPath $compiler)) {
@@ -33,10 +40,10 @@ try {
 
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = Join-Path $temp 'extension.zip'
-    [IO.Compression.ZipFile]::CreateFromDirectory((Join-Path $project 'extension'), $zip)
+    [IO.Compression.ZipFile]::CreateFromDirectory($extension, $zip)
 
     $setup = Join-Path $project 'QRAutoPrintPlugin-Setup.exe'
-    & $compiler /nologo /target:winexe /optimize+ /codepage:65001 "/out:$setup" /r:System.Windows.Forms.dll /r:System.IO.Compression.dll /r:System.Web.Extensions.dll "/resource:$hostExe,PrintHost.exe" "/resource:$zip,extension.zip" (Join-Path $PSScriptRoot 'Setup.cs')
+    & $compiler /nologo /target:winexe /optimize+ /codepage:65001 "/out:$setup" /r:System.Windows.Forms.dll /r:System.IO.Compression.dll /r:System.Web.Extensions.dll "/resource:$hostExe,PrintHost.exe" "/resource:$zip,extension.zip" $setupSource
     if ($LASTEXITCODE -ne 0) { throw 'The setup executable could not be built.' }
     Write-Output $setup
 } finally {

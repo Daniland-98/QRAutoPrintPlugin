@@ -165,8 +165,8 @@ internal static class PrintHost
             string selectionError = null;
             PaperSize paper = null;
             bool labelStock = false;
-            var scale = ChromePrintPreferences.Scaling.ActualSize;
-            int scalePercent = 100;
+            var scale = chrome == null ? ChromePrintPreferences.Scaling.ActualSize : chrome.Scale;
+            int scalePercent = chrome == null ? 100 : chrome.ScalePercent;
             if (configured && !manual && chrome == null && !String.IsNullOrEmpty(request.chromeProfile))
             {
                 selectionError = "Выбранный набор печати Chrome недоступен. Выберите другой набор в расширении.";
@@ -185,50 +185,11 @@ internal static class PrintHost
             {
                 job.PrinterSettings.PrinterName = selected.name;
                 if (!job.PrinterSettings.IsValid)
-                {
                     selectionError = "Принтер «" + selected.name + "» недоступен.";
-                }
+                else if (chrome != null)
+                    selectionError = ConfigureChromePaper(job, chrome, wb, out paper, out labelStock);
                 else
-                {
-                    if (job.PrinterSettings.CanDuplex) job.PrinterSettings.Duplex = Duplex.Simplex;
-                    if (chrome != null)
-                    {
-                        paper = chrome.FindPaper(job.PrinterSettings);
-                        if (paper != null) job.DefaultPageSettings.PaperSize = paper;
-                        else if (chrome.HasPaper)
-                            selectionError = "Формат «" + chrome.Paper + "» из Chrome недоступен на выбранном принтере.";
-                        paper = job.DefaultPageSettings.PaperSize;
-                        labelStock = wb ? IsWbLabelPaper(paper) : IsLabelPaper(paper);
-                        scale = chrome.Scale;
-                        scalePercent = chrome.ScalePercent;
-                        chrome.ApplyPrinterOptions(job, labelStock);
-                    }
-                    else if (wbPreview)
-                    {
-                        paper = job.DefaultPageSettings.PaperSize;
-                    }
-                    else
-                    {
-                        paper = FindLabelPaper(job.PrinterSettings, settings.paper);
-                        labelStock = paper != null;
-                        if (labelStock)
-                        {
-                            job.DefaultPageSettings.PaperSize = paper;
-                            job.DefaultPageSettings.Landscape = false;
-                        }
-                        else
-                        {
-                            paper = job.DefaultPageSettings.PaperSize;
-                        }
-                    }
-                    if (chrome == null && !wb && !labelStock)
-                    {
-                        paper = job.DefaultPageSettings.PaperSize;
-                        var area = job.DefaultPageSettings.PrintableArea;
-                        if (area.Width < WidthMm * 100 / MmPerInch || area.Height < HeightMm * 100 / MmPerInch)
-                            selectionError = "Выберите в драйвере формат, на котором помещается этикетка 58 × 40 мм.";
-                    }
-                }
+                    selectionError = ConfigureWindowsPaper(job, settings.paper, wbOrder, wbPreview, out paper, out labelStock);
             }
 
             if (status)
@@ -266,19 +227,17 @@ internal static class PrintHost
             job.PrintController = new StandardPrintController();
 
             var resolution = job.DefaultPageSettings.PrinterResolution;
-            int dpiX = resolution.X > 0 ? resolution.X : 300;
-            int dpiY = resolution.Y > 0 ? resolution.Y : 300;
-            dpiX = Math.Min(600, dpiX);
-            dpiY = Math.Min(600, dpiY);
+            int dpiX = resolution.X > 0 ? Math.Min(600, resolution.X) : 300;
+            int dpiY = resolution.Y > 0 ? Math.Min(600, resolution.Y) : 300;
             string stickerSize = request.stickerSize;
             if (wbOrder && (request.automaticStickerSize || String.IsNullOrEmpty(stickerSize)))
-                stickerSize = IsLabelPaper(job.DefaultPageSettings.PaperSize) ? "58x40" : "40x30";
+                stickerSize = IsLabelPaper(paper) ? "58x40" : "40x30";
             byte[] stickerPng = null;
             using (var label = wbOrder ? ReadWbOrder(request.orderId, stickerSize, out stickerPng)
                 : wbPreview || ozonPdf ? ReadPdfContent(request.pdf, dpiX, dpiY, wbPreview)
                 : ReadPdf(request.filename, dpiX, dpiY))
             {
-                if (chrome == null && wbPreview && IsWbLabelPaper(job.DefaultPageSettings.PaperSize))
+                if (chrome == null && wbPreview && IsWbLabelPaper(paper))
                 {
                     labelStock = true;
                     job.DefaultPageSettings.Landscape = false;
@@ -287,8 +246,6 @@ internal static class PrintHost
                 else if (chrome == null && wb)
                 {
                     labelStock = ConfigureWbPaper(job, label);
-                    scale = ChromePrintPreferences.Scaling.ActualSize;
-                    scalePercent = 100;
                 }
                 Print(job, label, labelStock, scale, scalePercent);
             }
@@ -298,6 +255,43 @@ internal static class PrintHost
                 return new { ok = true, printer = selected.name, stickerPng = Convert.ToBase64String(stickerPng) };
             return new { ok = true, printer = selected.name };
         }
+    }
+
+    private static string ConfigureChromePaper(PrintDocument job, ChromePrintPreferences chrome, bool wb,
+        out PaperSize paper, out bool labelStock)
+    {
+        paper = chrome.FindPaper(job.PrinterSettings);
+        labelStock = false;
+        if (paper != null) job.DefaultPageSettings.PaperSize = paper;
+        else if (chrome.HasPaper)
+            return "Формат «" + chrome.Paper + "» из Chrome недоступен на выбранном принтере.";
+        else paper = job.DefaultPageSettings.PaperSize;
+
+        labelStock = wb ? IsWbLabelPaper(paper) : IsLabelPaper(paper);
+        chrome.ApplyPrinterOptions(job, labelStock);
+        return null;
+    }
+
+    private static string ConfigureWindowsPaper(PrintDocument job, string paperName, bool wbOrder, bool wbPreview,
+        out PaperSize paper, out bool labelStock)
+    {
+        if (job.PrinterSettings.CanDuplex) job.PrinterSettings.Duplex = Duplex.Simplex;
+        // WB preview uses the driver's paper. The API chooses sticker dimensions before fetching the image.
+        paper = wbPreview ? null : FindLabelPaper(job.PrinterSettings, paperName);
+        labelStock = paper != null;
+        if (labelStock)
+        {
+            job.DefaultPageSettings.PaperSize = paper;
+            job.DefaultPageSettings.Landscape = false;
+            return null;
+        }
+
+        paper = job.DefaultPageSettings.PaperSize;
+        if (wbOrder || wbPreview) return null;
+        var area = job.DefaultPageSettings.PrintableArea;
+        if (area.Width < WidthMm * 100 / MmPerInch || area.Height < HeightMm * 100 / MmPerInch)
+            return "Выберите в драйвере формат, на котором помещается этикетка 58 × 40 мм.";
+        return null;
     }
 
     private static List<Queue> GetPrinters()

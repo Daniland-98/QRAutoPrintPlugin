@@ -172,9 +172,9 @@ internal sealed class ChromePrintPreferences
         else if (labelStock) job.DefaultPageSettings.Landscape = false;
         if (state.isColorEnabled.HasValue && job.PrinterSettings.SupportsColor)
             job.DefaultPageSettings.Color = state.isColorEnabled.Value;
-        if (job.PrinterSettings.CanDuplex && state.isDuplexEnabled.HasValue)
+        if (job.PrinterSettings.CanDuplex)
         {
-            job.PrinterSettings.Duplex = !state.isDuplexEnabled.Value ? Duplex.Simplex
+            job.PrinterSettings.Duplex = state.isDuplexEnabled != true ? Duplex.Simplex
                 : state.isDuplexShortEdge == true ? Duplex.Horizontal : Duplex.Vertical;
         }
         if (state.dpi == null || state.dpi.horizontal_dpi <= 0 || state.dpi.vertical_dpi <= 0) return;
@@ -195,7 +195,8 @@ internal sealed class ChromePrintPreferences
             if (directory == null || !Directory.Exists(directory)) return null;
 
             var json = new JavaScriptSerializer { MaxJsonLength = 16 * 1024 * 1024 };
-            var localState = ReadJson<LocalState>(Path.Combine(directory, "Local State"), json);
+            var localState = listProfiles || String.IsNullOrEmpty(selectedProfile)
+                ? ReadJson<LocalState>(Path.Combine(directory, "Local State"), json) : null;
             var index = localState == null ? null : localState.profile;
             string activeProfile = index == null || String.IsNullOrWhiteSpace(index.last_used) ? "Default" : index.last_used;
             if (String.IsNullOrEmpty(selectedProfile)) selectedProfile = activeProfile;
@@ -210,8 +211,9 @@ internal sealed class ChromePrintPreferences
                 string name = index != null && index.info_cache != null && index.info_cache.TryGetValue(id, out info)
                     && info != null && !String.IsNullOrWhiteSpace(info.name) ? info.name : id;
                 var settings = ReadProfile(id, name, folder, json);
+                if (!listProfiles) return settings;
                 if (settings == null) continue;
-                if (listProfiles) profiles.Add(settings);
+                profiles.Add(settings);
                 if (selected) current = settings;
             }
             profiles.Sort((a, b) => StringComparer.CurrentCultureIgnoreCase.Compare(a.ProfileName, b.ProfileName));

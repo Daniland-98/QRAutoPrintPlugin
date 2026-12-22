@@ -27,6 +27,12 @@
     autoPrint = settings.enabled === true;
     directMode = autoPrint && settings.wbSource === 'api' && settings.wbTokenAvailable;
     printOnRowMenu = settings.wbPrintOnRowMenu === true;
+    if (!autoPrint) clearPendingClicks();
+  }
+
+  function clearPendingClicks() {
+    openedMenu = undefined;
+    previewClick = undefined;
   }
 
   function getStickerMenuItem(target) {
@@ -73,10 +79,9 @@
 
   function getMenuOrder(item) {
     const row = item.closest(orderRow);
-    const localId = getOrderId(row);
-    if (row) return localId;
+    if (row) return getOrderId(row);
     if (!openedMenu?.trigger.isConnected || openedMenu.trigger.getAttribute('aria-expanded') === 'false') return null;
-    if (!openedMenu.row.isConnected || getOrderId(openedMenu.row) !== openedMenu.id) return null;
+    if (openedMenu.trigger.closest(orderRow) !== openedMenu.row || getOrderId(openedMenu.row) !== openedMenu.id) return null;
 
     const popupIds = (openedMenu.trigger.getAttribute('aria-controls') || '').split(/\s+/);
     if (popupIds.some((id) => id && document.getElementById(id)?.contains(item))) return openedMenu.id;
@@ -85,11 +90,10 @@
     if (openedMenu.trigger.id && labels.includes(openedMenu.trigger.id)) return openedMenu.id;
 
     // WB's FBS actions render their menu in a separate portal without an ARIA link to the button.
-    if (!openedMenu.trigger.matches(wbTrigger)) return null;
     const slot = item.closest(wbDropdown);
+    if (!slot || !openedMenu.trigger.matches(wbTrigger) || openedMenu.previousMenus.includes(slot)) return null;
     const visibleMenus = getWbStickerMenus();
-    if (slot && !openedMenu.previousMenus.includes(slot) && visibleMenus.length === 1
-        && visibleMenus[0] === slot && isMenuNearTrigger(slot, openedMenu.trigger)) {
+    if (visibleMenus.length === 1 && visibleMenus[0] === slot && isMenuNearTrigger(slot, openedMenu.trigger)) {
       return openedMenu.id;
     }
     return null;
@@ -104,24 +108,23 @@
   }
 
   async function onClick(event) {
-    if (!event.isTrusted || !(event.target instanceof Element)) return;
+    if (!autoPrint || !event.isTrusted || !(event.target instanceof Element)) return;
     if (!chrome.runtime?.id) {
       document.removeEventListener('click', onClick, true);
       return;
     }
     const time = Date.now();
     const item = getStickerMenuItem(event.target);
-    const print = !!item;
-    if (print && autoPrint && event.detail > 1) {
+    if (item && event.detail > 1) {
       event.preventDefault();
       event.stopImmediatePropagation();
       return;
     }
-    const rowMenu = !print && directMode && printOnRowMenu ? event.target.closest(wbTrigger) : null;
+    const rowMenu = !item && directMode && printOnRowMenu ? event.target.closest(wbTrigger) : null;
     const fromRowMenu = !!rowMenu && !rowMenu.matches(':disabled, [aria-disabled="true"]');
-    const menuOrder = print && autoPrint ? getMenuOrder(item) : null;
-    const orderId = fromRowMenu ? getOrderId(rowMenu.closest(wbRow))
-      : directMode ? menuOrder : null;
+    const rowOrder = fromRowMenu ? getOrderId(rowMenu.closest(wbRow)) : null;
+    const menuOrder = item ? getMenuOrder(item) : null;
+    const orderId = directMode ? rowOrder || menuOrder : null;
     if (orderId) {
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -147,13 +150,13 @@
 
     if (event.detail > 1) return;
     openedMenu = null;
-    if (!print && autoPrint) {
+    if (!item && !fromRowMenu) {
       const trigger = event.target.closest(`${wbTrigger}, [aria-controls], [aria-haspopup]`);
       const row = trigger?.closest(orderRow);
       const id = getOrderId(row);
       if (id) openedMenu = { trigger, row, id, previousMenus: trigger.matches(wbTrigger) ? getWbStickerMenus() : [] };
     }
-    if (!print || !autoPrint) return;
+    if (!item) return;
     const click = { time, timeStamp: event.timeStamp, clickId: crypto.randomUUID(), apiFallback: directMode, previews: [] };
     previewClick = click;
     window.dispatchEvent(new CustomEvent('qr-autoprint:wb-order-click', {
@@ -184,6 +187,10 @@
   void readSettings();
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === 'local' && ['enabled', 'wbSource', 'wbTokenAvailable', 'wbPrintOnRowMenu'].some((key) => key in changes)) {
+      if (changes.enabled?.newValue === false) {
+        autoPrint = false;
+        clearPendingClicks();
+      }
       void readSettings();
     }
   });

@@ -41,7 +41,6 @@ internal static class WbApi
 
     public static bool HasToken()
     {
-        if (!File.Exists(TokenPath)) return false;
         try
         {
             ReadToken();
@@ -53,7 +52,7 @@ internal static class WbApi
         }
     }
 
-    private static TokenClaims ReadClaims(string token)
+    private static void ValidateToken(string token)
     {
         if (String.IsNullOrEmpty(token) || token.Length > MaxTokenLength
             || !Regex.IsMatch(token, @"\A[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\z"))
@@ -78,7 +77,6 @@ internal static class WbApi
             throw new InvalidDataException("Выберите категорию «Маркетплейс» и уровень «Только чтение».");
         if (claims.exp <= DateTimeOffset.UtcNow.ToUnixTimeSeconds())
             throw new InvalidDataException("Срок действия токена WB истёк.");
-        return claims;
     }
 
     private static string ReadToken()
@@ -92,7 +90,7 @@ internal static class WbApi
             try
             {
                 string token = Utf8.GetString(clear);
-                ReadClaims(token);
+                ValidateToken(token);
                 return token;
             }
             finally
@@ -112,7 +110,7 @@ internal static class WbApi
 
     private static void SaveToken(string token)
     {
-        ReadClaims(token);
+        ValidateToken(token);
         string temporary = TokenPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         byte[] clear = Utf8.GetBytes(token);
         try
@@ -152,10 +150,8 @@ internal static class WbApi
             layout.Padding = new Padding(12);
             layout.RowCount = 4;
             layout.ColumnCount = 1;
-            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            for (int row = 0; row < layout.RowCount; row++)
+                layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
             note.AutoSize = true;
             note.MaximumSize = new Size(475, 0);

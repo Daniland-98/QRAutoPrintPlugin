@@ -30,26 +30,17 @@ function openWbTokenSettings() {
   port.postMessage({ command: 'wb-token-settings' });
 }
 
-function isWbUrl(value) {
-  try {
-    return new URL(value).origin === WB_ORIGIN;
-  } catch {
-    return false;
-  }
+function canPrintWbOrder(settings, fromRowMenu) {
+  return settings.enabled && settings.wbSource === 'api' && settings.wbTokenAvailable &&
+    (!fromRowMenu || settings.wbPrintOnRowMenu === true);
 }
 
 function isWbBlob(value) {
-  return typeof value === 'string' && value.startsWith('blob:') && isWbUrl(value);
+  return typeof value === 'string' && value.startsWith(`blob:${WB_ORIGIN}/`);
 }
 
 function isWbPreviewKey(value) {
   return typeof value === 'string' && value.length <= 256 && (WB_BLANK_PREVIEW.test(value) || isWbBlob(value));
-}
-
-async function attachWbTab(tabId) {
-  const target = { tabId };
-  await chrome.scripting.executeScript({ target, world: 'MAIN', files: ['wb-preview.js'] });
-  await chrome.scripting.executeScript({ target, files: ['content-status.js', 'wb-content.js'] });
 }
 
 function matchWbPreview(preview) {
@@ -105,7 +96,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     return;
   }
 
-  if (sender.frameId !== 0 || !sender.tab || !sender.documentId || !isWbUrl(sender.url)) return;
+  if (sender.frameId !== 0 || !sender.tab || !sender.documentId || !sender.url?.startsWith(`${WB_ORIGIN}/`)) return;
   const maxAge = message.type === 'wb-label-click' ? WB_PREVIEW_WINDOW_MS : 5000;
   if (!Number.isSafeInteger(message.time) || Math.abs(Date.now() - message.time) > maxAge) return;
   if (message.type === 'wb-api-click') {
@@ -119,9 +110,8 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     }
     wbApiClicks.add(key);
     setTimeout(() => wbApiClicks.delete(key), 10_000);
-    getPrintSettings({ wbSource: 'preview', wbTokenAvailable: false, wbStickerSize: '', wbPrintOnRowMenu: false }).then((settings) => {
-      if (!settings.enabled || settings.wbSource !== 'api' || !settings.wbTokenAvailable
-          || (message.fromRowMenu === true && settings.wbPrintOnRowMenu !== true)) return { ok: false };
+    getPrintSettings().then((settings) => {
+      if (!canPrintWbOrder(settings, message.fromRowMenu)) return { ok: false };
       enqueuePrint({ ...click, printer: settings.printer, chromeProfile: settings.chromeProfile }, {
         orderId: message.orderId,
         stickerSize: ['40x30', '58x40'].includes(settings.wbStickerSize) ? settings.wbStickerSize : '',

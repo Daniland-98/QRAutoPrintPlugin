@@ -5,6 +5,7 @@
   const fetch = window.fetch;
   const orderEndpoint = 'https://marketplace.wildberries.ru/ns/image-gen/marketplace-remote-wh/api/v3/portal/images/orders/stickers';
   const maxPdfBytes = 2 * 1024 * 1024;
+  const maxEncodedLength = Math.ceil(maxPdfBytes / 3) * 4;
   const previewWindowMs = 15_000;
   let orderClick;
 
@@ -41,16 +42,15 @@
     const pending = Reflect.apply(fetch, this, arguments);
     if (requestBody) {
       click.response = pending.then(async (response) => {
-        if (!response.ok) return null;
+        if (!response.ok || Number(response.headers.get('Content-Length')) > maxEncodedLength + 4096) return null;
         const copy = response.clone();
         const { ids } = JSON.parse(await requestBody);
         if (!Array.isArray(ids) || ids.length !== 1) return null;
         const id = ids[0];
         if (!(typeof id === 'string' || Number.isSafeInteger(id)) || String(id) !== click.orderId) return null;
-        if (Number(copy.headers.get('Content-Length')) > Math.ceil(maxPdfBytes / 3) * 4 + 4096) return null;
         const result = await copy.json();
         const file = (result?.result ?? result?.data ?? result)?.file;
-        return typeof file === 'string' && file.length <= Math.ceil(maxPdfBytes / 3) * 4 && file.startsWith('JVBERi0')
+        return typeof file === 'string' && file.length <= maxEncodedLength && file.startsWith('JVBERi0')
           ? file : null;
       }).catch(() => null);
     }
@@ -62,7 +62,7 @@
     try {
       // Reading starts before the portal can revoke the URL.
       const [file, response] = await Promise.all([click.response, fetch(url)]);
-      if (!file || !response.ok) return;
+      if (!file || !response.ok || Number(response.headers.get('Content-Length')) > maxPdfBytes) return;
       const blob = await response.blob();
       const expected = atob(file);
       if (blob.size > maxPdfBytes || blob.size !== expected.length) return;
@@ -92,6 +92,7 @@
         cancelable: true, detail: JSON.stringify({ key, timeStamp: click.timeStamp })
       }));
       if (!unclaimed) {
+        orderClick = undefined;
         const args = [...arguments];
         if (blank) args[0] = key;
         return Reflect.apply(open, this, args);

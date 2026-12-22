@@ -5,14 +5,12 @@
 
   const pendingLabels = new Map();
   const downloadOnRetry = new Set();
+  const labelWindowMs = 60_000;
   let enabled = false;
-  let settingsVersion = 0;
+  let enabledChanged = false;
 
-  async function readEnabled() {
-    const version = ++settingsVersion;
-    const settings = await chrome.storage.local.get({ enabled: true }).catch(() => ({}));
-    if (version !== settingsVersion) return;
-    enabled = settings.enabled === true;
+  function setEnabled(value) {
+    enabled = value === true;
     if (!enabled) {
       pendingLabels.clear();
       downloadOnRetry.clear();
@@ -49,12 +47,16 @@
     try {
       const recorded = chrome.runtime.sendMessage({ type: 'label-click', time, postingNumber, clickId });
       if (postingNumber) {
+        const previous = pendingLabels.get(postingNumber);
+        if (previous && !previous.claimedUrl) {
+          void runtime.sendMessage({ type: 'ozon-label-cancel', clickId: previous.clickId }).catch(() => {});
+        }
         const download = downloadOnRetry.delete(postingNumber);
         const click = { clickId, recorded, time, download };
         pendingLabels.set(postingNumber, click);
         setTimeout(() => {
           if (pendingLabels.get(postingNumber) === click) pendingLabels.delete(postingNumber);
-        }, 60_000);
+        }, labelWindowMs);
       }
       await recorded;
     } catch (error) {
@@ -97,10 +99,13 @@
         !data.url.startsWith(`blob:${location.origin}/`)) return;
     const postingNumber = /^posting-label-(\d{5,20}-\d{1,20}-\d{1,20})\.pdf$/i.exec(data.filename)?.[1];
     const click = pendingLabels.get(postingNumber);
-    if (!click || Date.now() - click.time > 60_000) return;
+    if (!click || Date.now() - click.time > labelWindowMs) return;
+    if (click.claimedUrl) {
+      if (click.claimedUrl === data.url) event.preventDefault();
+      return;
+    }
+    click.claimedUrl = data.url;
     if (!click.download) event.preventDefault();
-    if (click.claimed) return;
-    click.claimed = true;
     if (click.download) {
       void click.recorded.then((response) => {
         if (response?.ok && pendingLabels.get(postingNumber) === click) {
@@ -114,12 +119,15 @@
     void submitPdf(click, postingNumber, data.filename, data.url);
   }
 
-  void readEnabled();
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === 'local' && 'enabled' in changes) {
-      void readEnabled();
+      enabledChanged = true;
+      setEnabled(changes.enabled.newValue ?? true);
     }
   });
+  void chrome.storage.local.get({ enabled: true }).then((settings) => {
+    if (!enabledChanged) setEnabled(settings.enabled);
+  }).catch(() => {});
   window.addEventListener('qr-autoprint:ozon-pdf', onPdfOffered);
   document.addEventListener('click', onLabelClick, { capture: true });
 })();
