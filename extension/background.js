@@ -108,9 +108,11 @@ function enqueuePrint(click, item) {
     if (preview && wbLivePreviews.get(preview.tabId) === preview) {
       await chrome.tabs.remove(preview.tabId).catch(() => {});
     }
+    return true;
   }).catch(() => sendStatus(click, 'Не удалось обработать задание печати.', true)).finally(() => {
     if (preview && wbLivePreviews.get(preview.tabId) === preview) wbLivePreviews.delete(preview.tabId);
   });
+  return printQueue;
 }
 
 function handleDownloadEvents(action) {

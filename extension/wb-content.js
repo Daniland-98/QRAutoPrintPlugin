@@ -9,14 +9,19 @@
   const wbIdCell = ':scope > :is([data-testid="Cell--id"], [class*="Table-cell--id__"])';
   const wbTrigger = '[data-testid="On-assembly-tasks-row-button"]';
   const wbDropdown = '[class^="Custom-dropdown-slot__"], [class*=" Custom-dropdown-slot__"]';
+  const wbBadge = `[data-testid="Badge-wrapper"]:has(${wbTrigger}) sup[class*="_rt-sticker__container-dot_"]`;
   const orderRow = `${wbRow}, tr, [role="row"], ${orderAttr}`;
   const previewWindowMs = 15_000;
+  const pendingMarks = new Map();
+  const markedRows = new Map();
   let directMode = false;
   let autoPrint = false;
   let printOnRowMenu = false;
   let openedMenu;
   let previewClick;
   let settingsVersion = 0;
+  let hiddenSubtitle;
+  const printedViewObserver = new MutationObserver(updatePrintedView);
 
   async function readSettings() {
     const request = ++settingsVersion;
@@ -63,10 +68,13 @@
     return ids.size === 1 ? ids.values().next().value : null;
   }
 
+  function getStickerItems(scope) {
+    return [...scope.querySelectorAll('[aria-labelledby]')].filter((item) => getStickerMenuItem(item) === item);
+  }
+
   function getWbStickerMenus() {
     return [...document.querySelectorAll(wbDropdown)].filter((menu) => (
-      menu.getClientRects().length > 0
-      && [...menu.querySelectorAll('[aria-labelledby]')].some((item) => getStickerMenuItem(item) === item)
+      menu.getClientRects().length > 0 && getStickerItems(menu).length > 0
     ));
   }
 
@@ -81,23 +89,82 @@
     const row = item.closest(orderRow);
     if (row) return getOrderId(row);
     if (!openedMenu?.trigger.isConnected || openedMenu.trigger.getAttribute('aria-expanded') === 'false') return null;
-    if (openedMenu.trigger.closest(orderRow) !== openedMenu.row || getOrderId(openedMenu.row) !== openedMenu.id) return null;
+    const { trigger, id, previousMenus } = openedMenu;
+    if (trigger.closest(orderRow) !== openedMenu.row || getOrderId(openedMenu.row) !== id) return null;
 
-    const popupIds = (openedMenu.trigger.getAttribute('aria-controls') || '').split(/\s+/);
-    if (popupIds.some((id) => id && document.getElementById(id)?.contains(item))) return openedMenu.id;
+    const popupIds = (trigger.getAttribute('aria-controls') || '').split(/\s+/);
+    if (popupIds.some((popupId) => popupId && document.getElementById(popupId)?.contains(item))) return id;
     const menu = item.closest('[role="menu"]');
     const labels = (menu?.getAttribute('aria-labelledby') || '').split(/\s+/);
-    if (openedMenu.trigger.id && labels.includes(openedMenu.trigger.id)) return openedMenu.id;
+    if (trigger.id && labels.includes(trigger.id)) return id;
 
     // WB's FBS actions render their menu in a separate portal without an ARIA link to the button.
     const slot = item.closest(wbDropdown);
-    if (!slot || !openedMenu.trigger.matches(wbTrigger) || openedMenu.previousMenus.includes(slot)) return null;
+    if (!slot || !trigger.matches(wbTrigger) || previousMenus.includes(slot)) return null;
     const visibleMenus = getWbStickerMenus();
-    if (visibleMenus.length === 1 && visibleMenus[0] === slot && isMenuNearTrigger(slot, openedMenu.trigger)) {
-      return openedMenu.id;
+    if (visibleMenus.length === 1 && visibleMenus[0] === slot && isMenuNearTrigger(slot, trigger)) {
+      return id;
     }
     return null;
   }
+
+  function isCurrentRow({ row, id, page }) {
+    return location.href === page && row?.isConnected && getOrderId(row) === id;
+  }
+
+  function hidePrintedIndicator(element) {
+    const visibility = element.style.getPropertyValue('visibility');
+    const priority = element.style.getPropertyPriority('visibility');
+    element.style.setProperty('visibility', 'hidden', 'important');
+    return { element, restore: () => element.style.setProperty('visibility', visibility, priority) };
+  }
+
+  function updatePrintedView() {
+    for (const [row, mark] of markedRows) {
+      if (isCurrentRow(mark) && row.contains(mark.badge.element)) continue;
+      mark.badge.restore();
+      markedRows.delete(row);
+    }
+
+    let subtitle;
+    const marked = markedRows.get(openedMenu?.row);
+    if (marked) {
+      const items = [marked.row, ...getWbStickerMenus()].flatMap(getStickerItems);
+      const item = items.find((item) => getMenuOrder(item) === marked.id);
+      subtitle = [...(item?.querySelectorAll('span, div, p') ?? [])].find((element) =>
+        !element.childElementCount && /^Вы ещ[её] не печатали$/iu.test(element.textContent.trim()));
+    }
+    if (subtitle !== hiddenSubtitle?.element) {
+      hiddenSubtitle?.restore();
+      hiddenSubtitle = subtitle ? hidePrintedIndicator(subtitle) : undefined;
+    }
+    if (!markedRows.size) printedViewObserver.disconnect();
+  }
+
+  function markPrintedOrder(action) {
+    const { row, id, clickId } = action;
+    if (!isCurrentRow(action) || !row.querySelector(wbBadge) || markedRows.has(row)) return;
+    pendingMarks.set(clickId, action);
+    window.dispatchEvent(new CustomEvent('qr-autoprint:wb-mark-printed', {
+      detail: JSON.stringify({ orderId: id, clickId })
+    }));
+    setTimeout(() => pendingMarks.delete(clickId), previewWindowMs);
+  }
+
+  window.addEventListener('qr-autoprint:wb-marked-printed', (event) => {
+    if (event.target !== window || typeof event.detail !== 'string' || event.detail.length > 256) return;
+    let data;
+    try { data = JSON.parse(event.detail); } catch { return; }
+    const action = pendingMarks.get(data?.clickId);
+    if (!action || action.id !== data.orderId) return;
+    pendingMarks.delete(data.clickId);
+    if (!isCurrentRow(action) || markedRows.has(action.row)) return;
+    const badge = action.row.querySelector(wbBadge);
+    if (!badge) return;
+    markedRows.set(action.row, { ...action, badge: hidePrintedIndicator(badge) });
+    printedViewObserver.observe(document.body, { childList: true, subtree: true, characterData: true });
+    updatePrintedView();
+  });
 
   function submitPreview(click, key) {
     if (previewClick !== click || click.submitted) return;
@@ -108,7 +175,8 @@
   }
 
   async function onClick(event) {
-    if (!autoPrint || !event.isTrusted || !(event.target instanceof Element)) return;
+    if (!event.isTrusted || !(event.target instanceof Element)) return;
+    if (!autoPrint) return;
     if (!chrome.runtime?.id) {
       document.removeEventListener('click', onClick, true);
       return;
@@ -129,15 +197,21 @@
       event.preventDefault();
       event.stopImmediatePropagation();
       if (event.detail > 1) return;
-      const trigger = openedMenu?.id === orderId ? openedMenu.trigger : null;
+      const menu = openedMenu?.id === orderId ? openedMenu : null;
+      const trigger = rowOrder ? rowMenu : menu?.trigger;
+      const row = rowOrder ? trigger.closest(wbRow) : item.closest(orderRow) || menu?.row;
+      const clickId = crypto.randomUUID();
+      const action = { row, id: orderId, clickId, page: location.href };
       openedMenu = null;
-      if (item?.isConnected && trigger?.matches(wbTrigger) && trigger.closest(wbRow)) trigger.click();
+      if (item?.isConnected && trigger?.matches(wbTrigger) && trigger.closest(orderRow) === row) trigger.click();
       try {
         const response = await chrome.runtime.sendMessage({
-          type: 'wb-api-click', clickId: crypto.randomUUID(), time, orderId, fromRowMenu
+          type: 'wb-api-click', clickId, time, orderId, fromRowMenu
         });
         if (!response?.ok) {
           globalThis.labelStatus.show('Настройки печати WB изменились. Повторите нажатие или откройте предпросмотр.', true);
+        } else if (response.printed) {
+          markPrintedOrder(action);
         }
       } catch (error) {
         if (/context invalidated/i.test(error?.message || '')) {

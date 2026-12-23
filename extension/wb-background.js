@@ -110,14 +110,14 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
     }
     wbApiClicks.add(key);
     setTimeout(() => wbApiClicks.delete(key), 10_000);
-    getPrintSettings().then((settings) => {
+    getPrintSettings().then(async (settings) => {
       if (!canPrintWbOrder(settings, message.fromRowMenu)) return { ok: false };
-      enqueuePrint({ ...click, printer: settings.printer, chromeProfile: settings.chromeProfile }, {
+      const printed = await enqueuePrint({ ...click, printer: settings.printer, chromeProfile: settings.chromeProfile }, {
         orderId: message.orderId,
         stickerSize: ['40x30', '58x40'].includes(settings.wbStickerSize) ? settings.wbStickerSize : '',
         fromRowMenu: message.fromRowMenu === true
       });
-      return { ok: true };
+      return { ok: true, printed: printed === true };
     }).then(respond, () => respond({ ok: false }));
     return true;
   }

@@ -9,7 +9,7 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 [assembly: AssemblyTitle("Ozon и WB — печать этикеток")]
-[assembly: AssemblyFileVersion("1.6.7.0")]
+[assembly: AssemblyFileVersion("1.6.9.0")]
 
 internal static class Setup
 {
